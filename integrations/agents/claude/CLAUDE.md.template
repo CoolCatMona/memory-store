@@ -1,0 +1,11 @@
+# Claude Code Instructions
+
+This repository uses `AGENTS.md` as the canonical cross-agent instruction file.
+Read `AGENTS.md` first and follow it.
+
+For local memory work:
+- Prefer the `local-memory` MCP server if configured.
+- Otherwise use the `mem` CLI.
+- Search before answering questions that may depend on stored memory.
+- Do not directly mutate durable memory pages.
+- Use `mem propose` for durable memory changes.

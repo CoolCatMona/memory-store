@@ -1,0 +1,2 @@
+claude mcp add --transport stdio local-memory --scope project -- \
+  mem mcp serve --vault "$PWD" --scope "$MEMORY_SCOPE"

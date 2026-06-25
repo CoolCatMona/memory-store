@@ -1,0 +1,4 @@
+vector:
+  enabled: true
+  backend: chroma
+  external_providers_allowed: false

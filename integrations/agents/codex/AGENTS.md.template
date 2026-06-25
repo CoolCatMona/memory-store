@@ -1,0 +1,5 @@
+## Local Memory Store
+
+Before answering questions about stored project decisions, people, preferences, or prior research, run `mem search --json` or use the `local_memory` MCP server.
+
+Prefer patch proposals over direct edits.

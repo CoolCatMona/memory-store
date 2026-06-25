@@ -1,0 +1,3 @@
+[mcp_servers.local_memory]
+command = "mem"
+args = ["mcp", "serve", "--vault", "/ABSOLUTE/PATH/TO/VAULT", "--scope", "work"]

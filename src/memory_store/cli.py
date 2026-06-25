@@ -5,12 +5,15 @@ import json
 import sys
 from pathlib import Path
 
+from .doctor import run_doctor
 from .graph import rebuild_graph
 from .indexer import check_index, rebuild_index
 from .ingestion import ingest_source
+from .mcp_server import serve_stdio
 from .patches import apply_patch, create_patch, validate_patch
 from .retrieval import read_page, search
 from .scaffold import scaffold_vault
+from .setup import setup_agent, wizard_dry_run
 from .validate import validate_vault
 from .vectors import rebuild_vectors
 
@@ -59,6 +62,30 @@ def build_parser() -> argparse.ArgumentParser:
     audit.add_argument("--vault", default=".")
     audit.add_argument("--json", action="store_true")
     audit.set_defaults(func=cmd_audit)
+
+    doctor = sub.add_parser("doctor", help="Explain local memory readiness.")
+    doctor.add_argument("--vault", default=".")
+    doctor.add_argument("--offline", action="store_true")
+    doctor.add_argument("--agent", choices=["claude", "codex", "opencode", "pi"])
+    doctor.add_argument("--json", action="store_true")
+    doctor.set_defaults(func=cmd_doctor)
+
+    setup = sub.add_parser("setup", help="Setup helpers.")
+    setup_sub = setup.add_subparsers(dest="setup_command", required=True)
+    wizard = setup_sub.add_parser("wizard", help="Preview guided setup.")
+    wizard.add_argument("--vault", default=".")
+    wizard.add_argument("--dry-run", action="store_true", default=True)
+    wizard.add_argument("--json", action="store_true")
+    wizard.set_defaults(func=cmd_setup_wizard)
+    agent = setup_sub.add_parser("agent", help="Generate agent integration files.")
+    agent.add_argument("agent", choices=["claude", "codex", "opencode", "pi", "all"])
+    agent.add_argument("--vault", default=".")
+    agent.add_argument("--mode", default="cli", choices=["cli", "mcp", "mcp-adapter"])
+    agent.add_argument("--scope", default="project", choices=["project", "user"])
+    agent.add_argument("--dry-run", action="store_true")
+    agent.add_argument("--force", action="store_true")
+    agent.add_argument("--json", action="store_true")
+    agent.set_defaults(func=cmd_setup_agent)
 
     ingest = sub.add_parser("ingest", help="Ingest a raw source.")
     ingest.add_argument("source")
@@ -130,6 +157,15 @@ def build_parser() -> argparse.ArgumentParser:
     vector_rebuild.add_argument("--vault", default=".")
     vector_rebuild.add_argument("--json", action="store_true")
     vector_rebuild.set_defaults(func=lambda args: rebuild_vectors(args.vault))
+
+    mcp = sub.add_parser("mcp", help="MCP server operations.")
+    mcp_sub = mcp.add_subparsers(dest="mcp_command", required=True)
+    mcp_serve = mcp_sub.add_parser("serve", help="Run local MCP server.")
+    mcp_serve.add_argument("--vault", default=".")
+    mcp_serve.add_argument("--scope")
+    mcp_serve.add_argument("--transport", default="stdio", choices=["stdio"])
+    mcp_serve.add_argument("--tool-profile", default="minimal", choices=["minimal", "standard", "full", "proxy"])
+    mcp_serve.set_defaults(func=cmd_mcp_serve)
     return parser
 
 
@@ -151,6 +187,18 @@ def cmd_validate(args: argparse.Namespace) -> dict:
 
 def cmd_audit(args: argparse.Namespace) -> dict:
     return validate_vault(args.vault, strict=True)
+
+
+def cmd_doctor(args: argparse.Namespace) -> dict:
+    return run_doctor(args.vault, offline=args.offline, agent=args.agent)
+
+
+def cmd_setup_wizard(args: argparse.Namespace) -> dict:
+    return wizard_dry_run(args.vault)
+
+
+def cmd_setup_agent(args: argparse.Namespace) -> dict:
+    return setup_agent(args.vault, args.agent, mode=args.mode, scope=args.scope, dry_run=args.dry_run, force=args.force)
 
 
 def cmd_ingest(args: argparse.Namespace) -> dict:
@@ -187,6 +235,10 @@ def cmd_apply_patch(args: argparse.Namespace) -> dict:
     return apply_patch(args.vault, args.patch_id, create_branch=not args.no_branch)
 
 
+def cmd_mcp_serve(args: argparse.Namespace) -> int:
+    return serve_stdio(args.vault, scope=args.scope, tool_profile=args.tool_profile)
+
+
 def print_human(result: dict) -> None:
     status = result.get("status")
     if status:
@@ -197,6 +249,15 @@ def print_human(result: dict) -> None:
         print(f"patch_id: {result['patch_id']}")
     if "documents" in result:
         print(f"documents: {result['documents']}")
+    if "checks" in result:
+        for item in result["checks"]:
+            print(f"- {item['status']} {item['code']}: {item['message']}")
+    if "files" in result:
+        for item in result["files"]:
+            changed = "changed" if item.get("changed") else "unchanged"
+            print(f"- {changed}: {item['path']}")
+            if item.get("diff"):
+                print(item["diff"])
     if "results" in result:
         for item in result["results"]:
             print(f"- {item['path']} [{item['type']}] {item['title']}")

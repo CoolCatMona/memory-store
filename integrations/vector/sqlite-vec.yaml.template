@@ -1,0 +1,6 @@
+vector:
+  enabled: true
+  backend: sqlite-vec
+  embedder: sentence-transformers
+  model: BAAI/bge-small-en-v1.5
+  external_providers_allowed: false

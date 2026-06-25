@@ -24,11 +24,15 @@ Personal and work memory should be separate vaults. Do not use tags inside one m
 - `mem index rebuild` creates local SQLite and backlink indexes.
 - `mem search` returns an evidence bundle.
 - `mem propose`, `mem validate-patch`, and `mem apply-patch` support patch-first writes.
+- `mem doctor` reports local readiness.
+- `mem setup agent` generates agent integration files.
+- `mem mcp serve` runs the optional local stdio MCP server.
 
 ## Development
 
 Run the local test command:
 
 ```powershell
+python -m pip install -e .[test]
 python scripts/run_tests.py
 ```

@@ -2,7 +2,13 @@
 
 MCP support is optional. The CLI works without MCP.
 
-If you wrap the functions in `memory_store.mcp_server`, keep the server local and expose only narrow memory tools:
+Run the local stdio server:
+
+```sh
+mem mcp serve --vault . --transport stdio --tool-profile minimal
+```
+
+Keep the server local and expose only narrow memory tools:
 
 - `memory.search`
 - `memory.read`

@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "local-memory": {
+      "command": "mem",
+      "args": ["mcp", "serve", "--vault", "/ABSOLUTE/PATH/TO/VAULT", "--scope", "work"],
+      "env": {
+        "MEMORY_LOCAL_ONLY": "1"
+      }
+    }
+  }
+}

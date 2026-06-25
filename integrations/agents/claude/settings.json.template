@@ -1,0 +1,21 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(mem validate*)",
+      "Bash(mem search*)",
+      "Bash(mem read*)",
+      "Bash(mem index check*)",
+      "Bash(mem propose*)",
+      "Bash(mem validate-patch*)"
+    ],
+    "deny": [
+      "Read(./.env)",
+      "Read(./.env.*)",
+      "Read(./private/**)",
+      "Read(./restricted/**)",
+      "Bash(mem apply-patch*)",
+      "Bash(curl*)",
+      "Bash(wget*)"
+    ]
+  }
+}

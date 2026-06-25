@@ -1,0 +1,9 @@
+tools:
+  - memory_status
+  - memory_search
+  - memory_read
+  - memory_related
+  - memory_recent
+  - memory_sources
+  - memory_propose_patch
+  - memory_validate_patch

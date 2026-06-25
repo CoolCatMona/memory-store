@@ -1,0 +1,5 @@
+tools:
+  - memory_status
+  - memory_search
+  - memory_read
+  - memory_propose_patch

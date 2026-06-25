@@ -1,0 +1,11 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "mcp": {
+    "local-memory": {
+      "type": "local",
+      "command": ["mem", "mcp", "serve", "--vault", "/ABSOLUTE/PATH/TO/VAULT", "--scope", "work"],
+      "enabled": true,
+      "timeout": 5000
+    }
+  }
+}

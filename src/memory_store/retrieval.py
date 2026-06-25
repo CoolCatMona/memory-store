@@ -46,8 +46,12 @@ def search(vault_path: str | Path, query: str, mode: str = "auto", limit: int | 
         rows.extend(fts_rows(conn, query, scope, result_limit))
     seen: set[str] = set()
     results: list[dict[str, Any]] = []
+    denied_paths = config.get("access", {}).get("denied_paths", [])
+    excluded_paths = config.get("access", {}).get("excluded_from_index", [])
     for score, row in sorted(rows, key=lambda item: item[0], reverse=True):
         if row["path"] in seen:
+            continue
+        if is_denied_path(row["path"], denied_paths) or is_denied_path(row["path"], excluded_paths):
             continue
         if filters and not matches_filters(row, filters):
             continue
@@ -71,7 +75,7 @@ def search(vault_path: str | Path, query: str, mode: str = "auto", limit: int | 
         )
         if len(results) >= result_limit:
             break
-    related = related_pages(root, [item["path"] for item in results])
+    related = related_pages(root, [item["path"] for item in results], denied_paths + excluded_paths)
     warnings = []
     if any(item["warnings"] for item in results):
         warnings.append("Some results include stale, superseded, deprecated, or contradictory pages.")
@@ -142,7 +146,7 @@ def result_warnings(row: sqlite3.Row, frontmatter: dict[str, Any]) -> list[str]:
     return warnings
 
 
-def related_pages(root: Path, paths: list[str]) -> list[dict[str, str]]:
+def related_pages(root: Path, paths: list[str], denied_paths: list[str] | None = None) -> list[dict[str, str]]:
     backlinks_path = root / ".generated" / "indexes" / "backlinks.json"
     if not backlinks_path.exists():
         return []
@@ -151,7 +155,11 @@ def related_pages(root: Path, paths: list[str]) -> list[dict[str, str]]:
     for path in paths:
         entry = data.get(path) or {}
         for backlink in entry.get("backlinks", [])[:3]:
+            if is_denied_path(backlink, denied_paths):
+                continue
             related.append({"path": backlink, "relationship": "backlink"})
         for outlink in entry.get("outlinks", [])[:3]:
+            if is_denied_path(outlink, denied_paths):
+                continue
             related.append({"path": outlink, "relationship": "outlink"})
     return related

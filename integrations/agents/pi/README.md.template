@@ -1,0 +1,10 @@
+# Pi Local Memory Setup
+
+Use:
+
+- `mem search --json`
+- `mem read`
+- `mem propose`
+- `mem validate`
+
+Do not search across personal and work vaults unless explicitly requested.

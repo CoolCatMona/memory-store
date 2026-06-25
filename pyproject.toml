@@ -11,6 +11,13 @@ readme = "README.md"
 authors = [{ name = "Local Agent Memory Template Maintainers" }]
 dependencies = []
 
+[project.optional-dependencies]
+test = ["pytest>=8"]
+mcp = []
+vector = []
+graph = []
+all-local = []
+
 [project.scripts]
 mem = "memory_store.cli:main"
 
@@ -29,3 +36,8 @@ memory_store = [
   "memory_template/default/.memory/schema/*",
   "memory_template/default/.memory/scripts/*"
 ]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
+addopts = "-ra"

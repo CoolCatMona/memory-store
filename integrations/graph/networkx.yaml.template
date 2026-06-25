@@ -1,0 +1,4 @@
+graph:
+  enabled: true
+  backend: json-networkx
+  output: .generated/graph/graph.json

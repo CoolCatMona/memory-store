@@ -1,0 +1,2 @@
+#!/usr/bin/env sh
+mem validate --vault . --changed-only

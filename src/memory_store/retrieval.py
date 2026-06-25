@@ -20,7 +20,11 @@ def read_page(vault_path: str | Path, page_path: str | Path) -> dict[str, Any]:
         raise PermissionError(f"Cross-vault read is not allowed: {rel}")
     if is_denied_path(rel, config.get("access", {}).get("denied_paths", [])):
         raise PermissionError(f"Denied path cannot be read: {rel}")
-    path = root / rel
+    path = (root / rel).resolve()
+    try:
+        path.relative_to(root)
+    except ValueError as exc:
+        raise PermissionError(f"Cross-vault read is not allowed: {rel}") from exc
     if not path.exists():
         raise FileNotFoundError(rel)
     frontmatter, body = read_markdown(path)

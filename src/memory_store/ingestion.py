@@ -54,7 +54,7 @@ def ingest_source(
         "imported_at": now.isoformat(),
         "sensitivity": config.get("memory", {}).get("default_sensitivity", "private"),
         "hash": f"sha256:{sha256_file(source)}",
-        "origin": to_posix_path(source),
+        "origin": f"file:{source.name}",
         "related_pages": [],
     }
     dest.write_text(f"---\n{dump_yaml(frontmatter)}---\n\n# {title_text}\n\n{body.strip()}\n", encoding="utf-8")

@@ -1,0 +1,13 @@
+vault:
+  profile: client
+  scope: client
+memory:
+  default_sensitivity: confidential
+  require_sources_for_facts: true
+writes:
+  allow_auto_apply_low_risk: false
+access:
+  denied_paths:
+    - credentials
+    - restricted
+    - legal

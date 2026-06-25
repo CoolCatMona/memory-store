@@ -1,15 +1,23 @@
 from __future__ import annotations
 
+from importlib import resources
 import shutil
 from pathlib import Path
 
-from .config import deep_merge, dump_yaml, load_profile, parse_yaml
+from .config import deep_merge, dump_yaml, parse_yaml
 from .gitops import init_repo, install_hooks, run_git
 from .markdown import slugify
 
 
 def project_root() -> Path:
     return Path(__file__).resolve().parents[2]
+
+
+def template_root() -> Path:
+    checkout_template = project_root() / "memory_template"
+    if checkout_template.exists():
+        return checkout_template
+    return Path(str(resources.files("memory_store").joinpath("memory_template")))
 
 
 def scaffold_vault(
@@ -21,13 +29,15 @@ def scaffold_vault(
     initial_commit: bool = False,
 ) -> Path:
     root = Path(path).resolve()
-    template = project_root() / "memory_template" / "default"
+    templates = template_root()
+    template = templates / "default"
     if not template.exists():
         raise RuntimeError(f"Missing template directory: {template}")
     root.mkdir(parents=True, exist_ok=True)
     shutil.copytree(template, root, dirs_exist_ok=True)
+    ensure_empty_template_dirs(root)
 
-    profile_data = load_profile(project_root(), profile)
+    profile_data = load_profile_from_templates(templates, profile)
     config_path = root / "memory.yaml"
     base_config = parse_yaml(config_path.read_text(encoding="utf-8"))
     config = deep_merge(base_config, profile_data)
@@ -61,6 +71,30 @@ def scaffold_vault(
                 check=False,
             )
     return root
+
+
+def ensure_empty_template_dirs(root: Path) -> None:
+    for rel in [
+        "inbox/unprocessed",
+        "inbox/candidates",
+        "inbox/proposed-patches",
+        ".generated/indexes",
+        ".generated/cache",
+        ".generated/reports",
+    ]:
+        (root / rel).mkdir(parents=True, exist_ok=True)
+
+
+def load_profile_from_templates(templates: Path, profile: str) -> dict:
+    profile_path = templates / "profiles" / f"{profile}.yaml"
+    if not profile_path.exists():
+        raise RuntimeError(f"Unknown profile '{profile}'. Expected {profile_path}.")
+    from .config import parse_yaml
+
+    data = parse_yaml(profile_path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise RuntimeError(f"Profile {profile} must contain a mapping.")
+    return data
 
 
 def update_profile_placeholders(root: Path, config: dict) -> None:

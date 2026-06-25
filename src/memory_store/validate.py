@@ -220,6 +220,14 @@ def validate_wiki_page(root: Path, rel: str, config: dict[str, Any], report: Val
         for field_name in ["owners", "sources", "supersedes", "superseded_by"]:
             if field_name not in frontmatter:
                 report.error("missing_decision_field", rel, f"Decision page is missing `{field_name}`.")
+        if config.get("vault", {}).get("scope") == "work" and status not in {"draft", "candidate"}:
+            if not frontmatter.get("owners"):
+                report.error("missing_decision_owner", rel, "Active work decisions require at least one owner.")
+            if not sources:
+                report.error("missing_decision_source", rel, "Active work decisions require at least one source.")
+            for field_name in ["created", "updated", "status"]:
+                if not frontmatter.get(field_name):
+                    report.error("missing_decision_field", rel, f"Active work decision is missing `{field_name}`.")
         required_sections = ["## Decision", "## Rationale", "## Consequences", "## Sources", "## Open questions"]
         for section in required_sections:
             if section not in body:

@@ -17,12 +17,16 @@ SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 
 
 def normalize_rel(path: str | Path) -> str:
-    return to_posix_path(path).lstrip("./")
+    rel = to_posix_path(path)
+    while rel.startswith("./"):
+        rel = rel[2:]
+    return rel
 
 
 def is_cross_vault_reference(path: str | Path) -> bool:
     rel = normalize_rel(path)
-    return rel.startswith("../") or rel.startswith("/") or re.match(r"^[A-Za-z]:/", rel) is not None
+    parts = [part for part in rel.split("/") if part]
+    return rel.startswith("../") or rel == ".." or ".." in parts or rel.startswith("/") or re.match(r"^[A-Za-z]:/", rel) is not None
 
 
 def is_denied_path(path: str | Path, denied_paths: list[str] | None) -> bool:

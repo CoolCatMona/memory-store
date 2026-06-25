@@ -94,8 +94,29 @@ def working_tree_clean(vault_path: str | Path) -> bool:
     return result.returncode == 0 and result.stdout.strip() == ""
 
 
-def apply_diff(vault_path: str | Path, diff_text: str, check_only: bool = False) -> None:
-    args = ["apply", "--check"] if check_only else ["apply"]
+def porcelain_paths(vault_path: str | Path) -> list[str]:
+    if not is_git_repo(vault_path):
+        return []
+    result = run_git(vault_path, ["status", "--porcelain", "-uall"], check=False)
+    if result.returncode != 0:
+        return []
+    paths: list[str] = []
+    for line in result.stdout.splitlines():
+        if not line:
+            continue
+        raw = line[3:].strip()
+        if " -> " in raw:
+            raw = raw.split(" -> ", 1)[1]
+        paths.append(to_posix_path(raw.strip('"')))
+    return paths
+
+
+def apply_diff(vault_path: str | Path, diff_text: str, check_only: bool = False, reverse: bool = False) -> None:
+    args = ["apply"]
+    if check_only:
+        args.append("--check")
+    if reverse:
+        args.append("-R")
     result = subprocess.run(
         ["git", *args],
         cwd=Path(vault_path),

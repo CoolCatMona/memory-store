@@ -19,3 +19,13 @@ package-dir = {"" = "src"}
 
 [tool.setuptools.packages.find]
 where = ["src"]
+
+[tool.setuptools.package-data]
+memory_store = [
+  "memory_template/**/*",
+  "memory_template/default/.gitignore",
+  "memory_template/default/.memory/hooks/*",
+  "memory_template/default/.memory/prompts/*",
+  "memory_template/default/.memory/schema/*",
+  "memory_template/default/.memory/scripts/*"
+]

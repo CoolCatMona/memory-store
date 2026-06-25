@@ -23,4 +23,4 @@ The first useful version prioritizes:
 - Patch-first writes.
 - Obsidian-compatible folders and templates.
 
-Vector search, graph search, and MCP integration are optional layers after the local baseline works.
+The local stdio MCP server is optional; the CLI works without it. Graph output and deterministic vector-like chunk fingerprints are present as local generated artifacts, while semantic vector search remains a later opt-in layer.

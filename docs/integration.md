@@ -1,5 +1,7 @@
 # Integration
 
+For a copy-paste first setup, use [Quickstart](quickstart.md).
+
 ## Filesystem
 
 Agents can read the vault as a normal folder after reading `AGENTS.md` and `MEMORY_POLICY.md`.
@@ -25,7 +27,9 @@ mem setup agent opencode --mode mcp --scope project
 mem setup agent pi --mode cli --scope project
 ```
 
-Generated blocks are bracketed with `BEGIN LOCAL_MEMORY_STORE` and `END LOCAL_MEMORY_STORE` so they can be updated without replacing user content.
+Generated Markdown and TOML blocks are bracketed with `BEGIN LOCAL_MEMORY_STORE` and `END LOCAL_MEMORY_STORE` so they can be updated without replacing user content. JSON config files are merged structurally so unrelated keys are preserved.
+
+Current limitation: project-scoped setup is implemented. User-scoped setup is rejected until global per-agent config paths are implemented. The generated MCP server scope comes from the vault's `memory.yaml` scope, such as `personal` or `work`.
 
 ## Obsidian
 

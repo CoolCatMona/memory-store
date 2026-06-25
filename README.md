@@ -6,12 +6,14 @@ The canonical memory lives in Markdown files with YAML frontmatter. Generated in
 
 ## Quickstart
 
-```powershell
-python -m pip install -e .
-mem init --profile personal --path C:\memory\personal-memory --name "Personal Memory"
-mem init --profile work --path C:\memory\work-memory --name "Work Memory"
-mem validate --vault C:\memory\personal-memory
-mem index rebuild --vault C:\memory\personal-memory
+Follow [docs/quickstart.md](docs/quickstart.md) for the full install, vault scaffold, verification, and agent integration flow.
+
+Minimal local developer setup:
+
+```sh
+python -m pip install -e ".[test]"
+python scripts/run_tests.py
+mem --help
 ```
 
 Personal and work memory should be separate vaults. Do not use tags inside one mixed vault as a substitute for that boundary.
@@ -33,6 +35,6 @@ Personal and work memory should be separate vaults. Do not use tags inside one m
 Run the local test command:
 
 ```powershell
-python -m pip install -e .[test]
+python -m pip install -e ".[test]"
 python scripts/run_tests.py
 ```

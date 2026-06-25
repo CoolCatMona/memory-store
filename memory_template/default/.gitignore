@@ -1,0 +1,8 @@
+.generated/
+.DS_Store
+*.tmp
+*.bak
+.env
+.env.*
+*.key
+*.pem

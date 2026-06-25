@@ -1,0 +1,48 @@
+schema_version: 1
+vault:
+  id: default_vault
+  name: Default Memory Vault
+  profile: personal
+  scope: personal
+  root_policy: MEMORY_POLICY.md
+paths:
+  raw: raw
+  wiki: wiki
+  inbox: inbox
+  registry: registry
+  generated: .generated
+access:
+  default_read: allow
+  default_write: propose_only
+  denied_paths:
+    - private
+    - credentials
+    - restricted
+  excluded_from_index:
+    - private
+    - credentials
+    - restricted
+memory:
+  require_sources_for_facts: true
+  require_sources_for_work_decisions: true
+  allow_unsourced_hypotheses: true
+  default_confidence: medium
+  default_sensitivity: private
+  review_after_days: 90
+retrieval:
+  default_limit: 12
+  enable_full_text: true
+  enable_vector: false
+  enable_graph: false
+  expand_backlinks: true
+  include_recent_log_entries: true
+writes:
+  require_patch_for_all_agent_writes: true
+  allow_auto_apply_low_risk: false
+  block_raw_edits: true
+  block_secret_patterns: true
+git:
+  initialize_repo: true
+  install_hooks: true
+  commit_prefix: memory
+  default_branch: main

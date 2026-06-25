@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Memory frontmatter schema",
+  "type": "object",
+  "required": [
+    "id",
+    "type",
+    "scope",
+    "title",
+    "status",
+    "created",
+    "updated",
+    "last_verified",
+    "confidence",
+    "sensitivity",
+    "sources"
+  ],
+  "properties": {
+    "id": { "type": "string" },
+    "type": {
+      "type": "string",
+      "enum": [
+        "source",
+        "concept",
+        "decision",
+        "person",
+        "project",
+        "system",
+        "preference",
+        "question",
+        "summary",
+        "contradiction",
+        "candidate"
+      ]
+    },
+    "scope": { "type": "string", "enum": ["personal", "work", "client", "research"] },
+    "title": { "type": "string" },
+    "status": { "type": "string" },
+    "created": { "type": "string" },
+    "updated": { "type": "string" },
+    "last_verified": { "type": ["string", "null"] },
+    "confidence": { "type": "string", "enum": ["low", "medium", "high", "unknown"] },
+    "sensitivity": {
+      "type": "string",
+      "enum": ["public", "private", "internal", "confidential", "restricted"]
+    },
+    "sources": { "type": "array", "items": { "type": "string" } }
+  }
+}

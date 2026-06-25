@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import dump_yaml, load_config, parse_yaml, to_posix_path
-from .gitops import GitError, apply_diff, commit_all, is_git_repo, run_git
+from .gitops import GitError, apply_diff, commit_all, commit_paths, is_git_repo, run_git
 from .indexer import rebuild_index
 from .markdown import slugify
 from .security import is_cross_vault_reference, is_denied_path, is_generated_path, scan_text_for_secrets
@@ -110,14 +110,25 @@ def apply_patch(vault_path: str | Path, patch_id: str, create_branch: bool = Tru
         return {"status": "fail", "errors": full_validation["errors"]}
     rebuild_index(root)
     commit_hash = None
-    log_entry = format_log_entry(patch_id, patch_data, commit_hash)
-    with (root / "log.md").open("a", encoding="utf-8") as handle:
-        handle.write(log_entry)
+    log_commit_hash = None
     if is_git_repo(root):
         message = f"memory({config['vault']['scope']}): {patch_data.get('summary', patch_id)}"
         commit_hash = commit_all(root, message)
-        rewrite_last_log_entry(root, patch_id, patch_data, commit_hash)
-    return {"status": "ok", "patch_id": patch_id, "commit": commit_hash, "rollback": f"git revert {commit_hash}" if commit_hash else None}
+        log_entry = format_log_entry(patch_id, patch_data, commit_hash)
+        with (root / "log.md").open("a", encoding="utf-8") as handle:
+            handle.write(log_entry)
+        log_commit_hash = commit_paths(root, ["log.md"], f"memory({config['vault']['scope']}): log {patch_id}")
+    else:
+        log_entry = format_log_entry(patch_id, patch_data, None)
+        with (root / "log.md").open("a", encoding="utf-8") as handle:
+            handle.write(log_entry)
+    return {
+        "status": "ok",
+        "patch_id": patch_id,
+        "commit": commit_hash,
+        "log_commit": log_commit_hash,
+        "rollback": f"git revert {log_commit_hash or commit_hash}" if (log_commit_hash or commit_hash) else None,
+    }
 
 
 def files_from_diff(diff_text: str) -> list[str]:
@@ -148,9 +159,3 @@ def format_log_entry(patch_id: str, patch_data: dict[str, Any], commit_hash: str
     ]
     return "\n".join(lines)
 
-
-def rewrite_last_log_entry(root: Path, patch_id: str, patch_data: dict[str, Any], commit_hash: str) -> None:
-    log_path = root / "log.md"
-    text = log_path.read_text(encoding="utf-8")
-    text = text.replace(f"- Commit: pending\n", f"- Commit: {commit_hash}\n")
-    log_path.write_text(text, encoding="utf-8")

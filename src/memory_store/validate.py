@@ -151,6 +151,10 @@ def validate_vault(vault_path: str | Path, changed_only: bool = False, strict: b
     for status, path in staged_files(root):
         if is_denied_path(path, denied_paths):
             report.error("denied_path_staged", path, f"Staged path is denied by memory.yaml ({status}).")
+        staged_path = root / path
+        if staged_path.is_file() and not path.startswith(".git/"):
+            for code in scan_file_for_secrets(staged_path):
+                report.error("secret_pattern", path, f"Potential secret matched pattern: {code}.")
 
     for path in generated_staged_files(root):
         report.error("generated_staged", path, "Generated files must not be committed.")

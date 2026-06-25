@@ -13,7 +13,7 @@ SRC = ROOT / "src"
 sys.path.insert(0, str(SRC))
 
 from memory_store.config import load_config  # noqa: E402
-from memory_store.gitops import run_git  # noqa: E402
+from memory_store.gitops import run_git, working_tree_clean  # noqa: E402
 from memory_store.indexer import check_index, rebuild_index  # noqa: E402
 from memory_store.ingestion import ingest_source  # noqa: E402
 from memory_store.patches import apply_patch, create_patch, validate_patch  # noqa: E402
@@ -114,6 +114,24 @@ Unknown.
             with self.assertRaises(PermissionError):
                 read_page(vault, "credentials/note.md")
 
+    def test_changed_only_scans_staged_non_markdown_secrets(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            vault = scaffold_vault(
+                Path(tmp) / "vault",
+                "personal",
+                "Personal Memory",
+                init_git=True,
+                install_git_hooks=False,
+                initial_commit=True,
+            )
+            secret = vault / "notes.txt"
+            secret.write_text("token = supersecretvalue\n", encoding="utf-8")
+            run_git(vault, ["add", "notes.txt"])
+
+            report = validate_vault(vault, changed_only=True)
+            codes = {item["code"] for item in report["errors"]}
+            self.assertIn("secret_pattern", codes)
+
     def test_patch_workflow_applies_git_commit_and_log(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
@@ -189,6 +207,7 @@ SOURCE_PATH
             self.assertEqual(applied["status"], "ok", applied)
             self.assertTrue((vault / target).exists())
             self.assertIn(created["patch_id"], (vault / "log.md").read_text(encoding="utf-8"))
+            self.assertTrue(working_tree_clean(vault))
 
 
 def make_new_file_diff(path: str, content: str) -> str:

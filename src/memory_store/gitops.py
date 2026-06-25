@@ -127,3 +127,28 @@ def commit_all(vault_path: str | Path, message: str) -> str:
         raise GitError(result.stderr.strip() or result.stdout.strip() or "git commit failed")
     rev = run_git(vault_path, ["rev-parse", "HEAD"])
     return rev.stdout.strip()
+
+
+def commit_paths(vault_path: str | Path, paths: list[str], message: str) -> str | None:
+    if not paths:
+        return None
+    run_git(vault_path, ["add", *paths])
+    result = run_git(
+        vault_path,
+        [
+            "-c",
+            "user.name=Memory Store",
+            "-c",
+            "user.email=memory-store@example.invalid",
+            "commit",
+            "-m",
+            message,
+        ],
+        check=False,
+    )
+    if result.returncode != 0:
+        if "nothing to commit" in (result.stderr + result.stdout).lower():
+            return None
+        raise GitError(result.stderr.strip() or result.stdout.strip() or "git commit failed")
+    rev = run_git(vault_path, ["rev-parse", "HEAD"])
+    return rev.stdout.strip()

@@ -7,4 +7,4 @@ Use:
 - `mem propose`
 - `mem validate`
 
-Do not search across personal and work vaults unless explicitly requested.
+Do not search across separate vault scopes unless explicitly requested.

@@ -10,4 +10,4 @@ A memory may become durable when it is explicit, sourced, repeated, a decision, 
 
 ## Privacy
 
-Personal and work vaults must remain separate unless explicitly configured otherwise.
+Separate vaults must remain separate unless explicitly configured otherwise.

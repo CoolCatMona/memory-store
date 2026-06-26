@@ -1,7 +1,7 @@
 ---
 id: decision_<date>_<slug>
 type: decision
-scope: personal
+scope: general
 status: draft
 title: <Decision title>
 created: <YYYY-MM-DD>

@@ -1,7 +1,7 @@
 ---
 id: preference_<subject>_<slug>
 type: preference
-scope: personal
+scope: general
 status: active
 title: <Preference>
 subject: user

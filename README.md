@@ -2,7 +2,7 @@
 
 This project implements local-first, Git-backed memory vault tooling for AI agents.
 
-The canonical memory lives in Markdown files with YAML frontmatter. Generated indexes are rebuildable, and agent writes flow through proposed patches before durable memory changes are applied.
+The canonical memory lives in Markdown files with YAML frontmatter. Generated indexes are rebuildable, and agent writes flow through proposed patches before durable memory changes are applied. A vault can be for a second brain, research notebook, project history, client context, personal memory, work memory, or any other long-term memory domain.
 
 ## Quickstart
 
@@ -16,7 +16,7 @@ python scripts/run_tests.py
 mem --help
 ```
 
-Personal and work memory should be separate vaults. Do not use tags inside one mixed vault as a substitute for that boundary.
+Use separate vaults when the boundary matters. Personal and work are built-in profile examples, not the only supported modes.
 
 ## Core Commands
 

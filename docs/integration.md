@@ -29,7 +29,7 @@ mem setup agent pi --mode cli --scope project
 
 Generated Markdown and TOML blocks are bracketed with `BEGIN LOCAL_MEMORY_STORE` and `END LOCAL_MEMORY_STORE` so they can be updated without replacing user content. JSON config files are merged structurally so unrelated keys are preserved.
 
-Current limitation: project-scoped setup is implemented. User-scoped setup is rejected until global per-agent config paths are implemented. The generated MCP server scope comes from the vault's `memory.yaml` scope, such as `personal` or `work`.
+Current limitation: project-scoped setup is implemented. User-scoped setup is rejected until global per-agent config paths are implemented. The generated MCP server scope comes from the vault's `memory.yaml` scope, such as `general`, `client-acme`, or `work`.
 
 ## Obsidian
 
@@ -40,7 +40,7 @@ The vault is plain Markdown and can be opened as an Obsidian vault without custo
 MCP is optional. The default transport is local stdio:
 
 ```sh
-mem mcp serve --vault . --scope personal --transport stdio
+mem mcp serve --vault . --scope general --transport stdio
 ```
 
 The minimal tool profile exposes `memory_status`, `memory_search`, `memory_read`, and `memory_propose_patch`.

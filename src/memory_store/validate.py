@@ -74,7 +74,6 @@ REQUIRED_SOURCE_FIELDS = [
     "related_pages",
 ]
 
-VALID_SCOPES = {"personal", "work", "client", "research"}
 VALID_TYPES = {
     "source",
     "concept",
@@ -289,8 +288,6 @@ def check_common_frontmatter(
 ) -> None:
     scope = frontmatter.get("scope")
     config_scope = config.get("vault", {}).get("scope")
-    if scope and scope not in VALID_SCOPES:
-        report.error("invalid_scope", rel, f"Invalid scope `{scope}`.")
     if scope and config_scope and scope != config_scope:
         report.error("scope_mismatch", rel, f"Page scope `{scope}` does not match vault scope `{config_scope}`.")
     page_type = frontmatter.get("type")

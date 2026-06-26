@@ -14,6 +14,6 @@ Use this file as the vault map.
 
 ## Rules
 
-- Keep personal and work memory in separate vaults.
+- Keep memory domains with meaningful trust boundaries in separate vaults.
 - Cite raw sources for durable factual claims.
 - Use patch proposals for agent-authored durable updates.

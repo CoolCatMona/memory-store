@@ -4,7 +4,7 @@ This project gives AI agents a local, inspectable memory store.
 
 The durable memory is a Git repository full of Markdown files with YAML frontmatter. Generated indexes live under `.generated/` and can be rebuilt. Agents are clients: they can search, read, summarize, ingest sources, and propose patches, but durable memory changes should stay reviewable through Git.
 
-Use separate vaults for personal and work memory. Do not replace that boundary with tags inside one mixed vault.
+Use it for whatever long-term memory you need: a second brain, research notebook, project context, reading notes, family history, or work memory. Create separate vaults when the boundary matters. Personal and work are built-in profile examples, not the only modes.
 
 ## What You Need
 
@@ -76,63 +76,66 @@ python3 scripts/run_tests.py
 mem --help
 ```
 
-## Create Personal And Work Vaults
+## Create A Vault
 
-Pick local folders that you control. These examples use a `Memory` folder under your home directory.
+Pick a local folder that you control. These examples use a `Memory` folder under your home directory.
 
 PowerShell:
 
 ```powershell
 $MemoryRoot = "$HOME\Memory"
-mem init --profile personal --path "$MemoryRoot\personal-memory" --name "Personal Memory" --initial-commit
-mem init --profile work --path "$MemoryRoot\work-memory" --name "Work Memory" --initial-commit
+mem init --path "$MemoryRoot\main-memory" --name "Main Memory" --initial-commit
 ```
 
 macOS or Linux:
 
 ```sh
 MEMORY_ROOT="$HOME/Memory"
-mem init --profile personal --path "$MEMORY_ROOT/personal-memory" --name "Personal Memory" --initial-commit
-mem init --profile work --path "$MEMORY_ROOT/work-memory" --name "Work Memory" --initial-commit
+mem init --path "$MEMORY_ROOT/main-memory" --name "Main Memory" --initial-commit
 ```
 
-Each vault is its own Git repository. Keep personal material in `personal-memory/` and employer or client material in `work-memory/`.
+This uses the default `general` profile. Each vault is its own Git repository.
+
+Use a custom scope when the vault has a specific domain:
+
+```sh
+mem init --profile general --scope family-history --path "$MEMORY_ROOT/family-history" --name "Family History"
+mem init --profile research --scope climate-notes --path "$MEMORY_ROOT/climate-notes" --name "Climate Notes"
+```
+
+Use personal/work/client profiles when those policies are useful:
+
+```sh
+mem init --profile personal --path "$MEMORY_ROOT/personal-memory" --name "Personal Memory"
+mem init --profile work --path "$MEMORY_ROOT/work-memory" --name "Work Memory"
+mem init --profile client --scope client-acme --path "$MEMORY_ROOT/client-acme" --name "Client Acme Memory"
+```
 
 ## Verify Each Vault
 
 PowerShell:
 
 ```powershell
-mem doctor --vault "$MemoryRoot\personal-memory" --offline
-mem validate --vault "$MemoryRoot\personal-memory"
-mem index rebuild --vault "$MemoryRoot\personal-memory"
-mem index check --vault "$MemoryRoot\personal-memory"
-
-mem doctor --vault "$MemoryRoot\work-memory" --offline
-mem validate --vault "$MemoryRoot\work-memory"
-mem index rebuild --vault "$MemoryRoot\work-memory"
-mem index check --vault "$MemoryRoot\work-memory"
+mem doctor --vault "$MemoryRoot\main-memory" --offline
+mem validate --vault "$MemoryRoot\main-memory"
+mem index rebuild --vault "$MemoryRoot\main-memory"
+mem index check --vault "$MemoryRoot\main-memory"
 ```
 
 macOS or Linux:
 
 ```sh
-mem doctor --vault "$MEMORY_ROOT/personal-memory" --offline
-mem validate --vault "$MEMORY_ROOT/personal-memory"
-mem index rebuild --vault "$MEMORY_ROOT/personal-memory"
-mem index check --vault "$MEMORY_ROOT/personal-memory"
-
-mem doctor --vault "$MEMORY_ROOT/work-memory" --offline
-mem validate --vault "$MEMORY_ROOT/work-memory"
-mem index rebuild --vault "$MEMORY_ROOT/work-memory"
-mem index check --vault "$MEMORY_ROOT/work-memory"
+mem doctor --vault "$MEMORY_ROOT/main-memory" --offline
+mem validate --vault "$MEMORY_ROOT/main-memory"
+mem index rebuild --vault "$MEMORY_ROOT/main-memory"
+mem index check --vault "$MEMORY_ROOT/main-memory"
 ```
 
 `mem doctor --offline` should report local readiness. A missing Git hook is a warning, not a blocker, but normal scaffolded vaults install hooks by default.
 
 ## Integrate An Agent
 
-Run setup inside each vault you want the agent to use. This keeps personal and work memory scoped separately.
+Run setup inside each vault you want the agent to use. This keeps each memory domain scoped separately.
 
 Always preview first:
 
@@ -147,7 +150,7 @@ Then run the real setup command for your agent.
 Recommended MCP setup:
 
 ```sh
-cd /path/to/personal-memory
+cd /path/to/main-memory
 mem setup agent codex --mode mcp --scope project
 mem doctor --agent codex
 ```
@@ -171,7 +174,7 @@ Start Codex from the vault folder so it reads the project instructions and confi
 Recommended MCP setup:
 
 ```sh
-cd /path/to/personal-memory
+cd /path/to/main-memory
 mem setup agent claude --mode mcp --scope project
 mem doctor --agent claude
 ```
@@ -196,7 +199,7 @@ CLI-only setup writes `CLAUDE.md` and `.claude/settings.json` with a narrow comm
 Recommended MCP setup:
 
 ```sh
-cd /path/to/personal-memory
+cd /path/to/main-memory
 mem setup agent opencode --mode mcp --scope project
 mem doctor --agent opencode
 ```
@@ -218,7 +221,7 @@ mem doctor --agent opencode
 Recommended CLI setup:
 
 ```sh
-cd /path/to/personal-memory
+cd /path/to/main-memory
 mem setup agent pi --mode cli --scope project
 mem doctor --agent pi
 ```
@@ -242,7 +245,7 @@ This also writes `.pi/mcp.json`.
 Start with CLI instructions for every supported agent:
 
 ```sh
-cd /path/to/personal-memory
+cd /path/to/main-memory
 mem setup agent all --mode cli --scope project
 mem doctor --agent codex
 mem doctor --agent claude
@@ -280,7 +283,7 @@ MCP is optional. The CLI works without it.
 Agent config files generated by `mem setup agent ... --mode mcp` start the local stdio server on demand:
 
 ```sh
-mem mcp serve --vault . --scope personal --transport stdio --tool-profile minimal
+mem mcp serve --vault . --scope general --transport stdio --tool-profile minimal
 ```
 
 The minimal tool profile exposes:
@@ -297,13 +300,13 @@ The server does not expose automatic patch application in the default profile.
 ### Search
 
 ```sh
-mem search "project decision" --vault /path/to/personal-memory --json
+mem search "project decision" --vault /path/to/main-memory --json
 ```
 
 ### Read A Page
 
 ```sh
-mem read wiki/projects/example.md --vault /path/to/personal-memory --json
+mem read wiki/projects/example.md --vault /path/to/main-memory --json
 ```
 
 ### Ingest A Source
@@ -311,8 +314,8 @@ mem read wiki/projects/example.md --vault /path/to/personal-memory --json
 Use ingestion for source material that durable memory can cite later.
 
 ```sh
-mem ingest ./notes.md --vault /path/to/personal-memory --type manual_note --title "Planning notes" --candidate
-mem index rebuild --vault /path/to/personal-memory
+mem ingest ./notes.md --vault /path/to/main-memory --type manual_note --title "Planning notes" --candidate
+mem index rebuild --vault /path/to/main-memory
 ```
 
 The raw source goes under `raw/`. If `--candidate` is used, a draft review note is created under `inbox/candidates/`.
@@ -324,9 +327,9 @@ Durable writes should go through patches.
 `mem propose` stores the supplied unified diff as a reviewable patch. `mem apply-patch` changes durable files only when the patch contains a valid non-empty diff.
 
 ```sh
-mem propose --vault /path/to/personal-memory --summary "Add project decision" --diff-file changes.diff
-mem validate-patch patch_... --vault /path/to/personal-memory
-mem apply-patch patch_... --vault /path/to/personal-memory
+mem propose --vault /path/to/main-memory --summary "Add project decision" --diff-file changes.diff
+mem validate-patch patch_... --vault /path/to/main-memory
+mem apply-patch patch_... --vault /path/to/main-memory
 ```
 
 Agents should propose patches. A human should review and approve before applying them.

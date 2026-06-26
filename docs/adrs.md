@@ -4,9 +4,9 @@
 
 Accepted. Markdown with YAML frontmatter is readable, diffable, portable, and Obsidian-friendly.
 
-## ADR-002: Separate Vaults For Separate Scopes
+## ADR-002: Separate Vaults For Sensitive Boundaries
 
-Accepted. Personal and work memory must remain separate by default. Tags inside one vault are not enough.
+Accepted. Memory domains with meaningful trust boundaries should be separate vaults by default. Tags inside one vault are not enough for sensitive boundaries.
 
 ## ADR-003: Raw Sources Are Immutable By Default
 

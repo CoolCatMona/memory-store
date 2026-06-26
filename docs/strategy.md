@@ -9,13 +9,13 @@ The memory store is local-first, Git-backed, and file-native.
 - Generated indexes are rebuildable artifacts.
 - Agents read, retrieve, summarize, and propose patches.
 - Humans or explicit policy validators approve durable memory changes.
-- Personal and work memory belong in separate vaults, repositories, indexes, and policies.
+- Memory domains with meaningful trust boundaries belong in separate vaults, repositories, indexes, and policies.
 
 ## First Useful Version
 
 The first useful version prioritizes:
 
-- Scaffolded personal and work vaults.
+- Scaffolded general-purpose vaults with optional personal, work, client, and research presets.
 - Local validation.
 - Raw source ingestion.
 - SQLite catalog and full-text search.

@@ -1,7 +1,7 @@
 ---
 id: contradiction_<slug>
 type: contradiction
-scope: personal
+scope: general
 status: unresolved
 title: <Contradiction>
 created: <YYYY-MM-DD>

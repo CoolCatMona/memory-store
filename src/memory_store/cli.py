@@ -43,9 +43,10 @@ def build_parser() -> argparse.ArgumentParser:
     sub = parser.add_subparsers(dest="command")
 
     init = sub.add_parser("init", help="Scaffold a new memory vault.")
-    init.add_argument("--profile", required=True, choices=["personal", "work", "client", "research"])
+    init.add_argument("--profile", default="general", choices=["general", "personal", "work", "client", "research"])
     init.add_argument("--path", required=True)
     init.add_argument("--name")
+    init.add_argument("--scope", help="Optional vault scope identifier. Defaults to the selected profile scope.")
     init.add_argument("--no-git", action="store_true")
     init.add_argument("--no-hooks", action="store_true")
     init.add_argument("--initial-commit", action="store_true")
@@ -174,6 +175,7 @@ def cmd_init(args: argparse.Namespace) -> dict:
         args.path,
         args.profile,
         name=args.name,
+        scope=args.scope,
         init_git=not args.no_git,
         install_git_hooks=not args.no_hooks,
         initial_commit=args.initial_commit,

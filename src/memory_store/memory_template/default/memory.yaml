@@ -2,8 +2,8 @@ schema_version: 1
 vault:
   id: default_vault
   name: Default Memory Vault
-  profile: personal
-  scope: personal
+  profile: general
+  scope: general
   root_policy: MEMORY_POLICY.md
 paths:
   raw: raw

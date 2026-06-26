@@ -37,9 +37,11 @@ def git_personal_vault(tmp_path: Path) -> Path:
 
 
 def test_scaffold_personal_and_work_vaults(tmp_path: Path) -> None:
+    general = scaffold_vault(tmp_path / "main-memory", "general", "Main Memory", init_git=False)
     personal = scaffold_vault(tmp_path / "personal-memory", "personal", "Personal Memory", init_git=True)
     work = scaffold_vault(tmp_path / "work-memory", "work", "Work Memory", init_git=True)
 
+    assert load_config(general)["vault"]["scope"] == "general"
     assert load_config(personal)["vault"]["scope"] == "personal"
     assert load_config(work)["vault"]["scope"] == "work"
     assert (personal / ".git").exists()
@@ -47,6 +49,16 @@ def test_scaffold_personal_and_work_vaults(tmp_path: Path) -> None:
     assert validate_vault(personal)["status"] == "pass"
     assert validate_vault(work)["status"] == "pass"
     assert "sensitivity: internal" in (work / "templates" / "decision.md").read_text(encoding="utf-8")
+
+
+def test_scaffold_allows_custom_scope(tmp_path: Path) -> None:
+    vault = scaffold_vault(tmp_path / "family-history", "general", "Family History", scope="family history", init_git=False)
+    config = load_config(vault)
+
+    assert config["vault"]["profile"] == "general"
+    assert config["vault"]["scope"] == "family-history"
+    assert validate_vault(vault)["status"] == "pass"
+    assert "scope: family-history" in (vault / "templates" / "concept.md").read_text(encoding="utf-8")
 
 
 def test_validation_catches_missing_sources_and_secrets(tmp_path: Path) -> None:

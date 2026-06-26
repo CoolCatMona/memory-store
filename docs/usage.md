@@ -8,21 +8,21 @@ For the exact first-time install and agent setup flow, start with [Quickstart](q
 python -m pip install -e ".[test]"
 ```
 
-## Create Separate Vaults
+## Create Vaults
 
 ```sh
-mem init --profile personal --path ~/memory/personal-memory --name "Personal Memory"
-mem init --profile work --path ~/memory/work-memory --name "Work Memory"
+mem init --path ~/memory/main-memory --name "Main Memory"
+mem init --profile research --scope reading-notes --path ~/memory/reading-notes --name "Reading Notes"
 ```
 
-Do not store personal and work memory in the same vault.
+Use separate vaults when the boundary matters. Personal, work, client, and research are presets; `--scope` can name any memory domain.
 
 ## Integrate An Agent
 
 Preview generated files:
 
 ```sh
-cd ~/memory/personal-memory
+cd ~/memory/main-memory
 mem setup agent codex --mode mcp --scope project --dry-run
 ```
 
@@ -38,26 +38,26 @@ Use `claude`, `opencode`, `pi`, or `all` instead of `codex` for other supported 
 ## Validate
 
 ```sh
-mem validate --vault ~/memory/personal-memory
+mem validate --vault ~/memory/main-memory
 ```
 
 ## Ingest A Source
 
 ```sh
-mem ingest ./notes.md --vault ~/memory/personal-memory --type manual_note --title "Notes" --candidate
+mem ingest ./notes.md --vault ~/memory/main-memory --type manual_note --title "Notes" --candidate
 ```
 
 ## Rebuild Indexes
 
 ```sh
-mem index rebuild --vault ~/memory/personal-memory
-mem index check --vault ~/memory/personal-memory
+mem index rebuild --vault ~/memory/main-memory
+mem index check --vault ~/memory/main-memory
 ```
 
 ## Search
 
 ```sh
-mem search "project decision" --vault ~/memory/personal-memory --json
+mem search "project decision" --vault ~/memory/main-memory --json
 ```
 
 ## Patch Workflow
@@ -65,7 +65,7 @@ mem search "project decision" --vault ~/memory/personal-memory --json
 `mem propose` records a patch proposal. To change durable files, pass a non-empty unified diff with `--diff-file`; `mem apply-patch` applies that diff only after validation succeeds.
 
 ```sh
-mem propose --vault ~/memory/personal-memory --summary "Add project decision" --diff-file changes.diff
-mem validate-patch patch_... --vault ~/memory/personal-memory
-mem apply-patch patch_... --vault ~/memory/personal-memory
+mem propose --vault ~/memory/main-memory --summary "Add project decision" --diff-file changes.diff
+mem validate-patch patch_... --vault ~/memory/main-memory
+mem apply-patch patch_... --vault ~/memory/main-memory
 ```

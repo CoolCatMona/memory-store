@@ -24,6 +24,7 @@ def scaffold_vault(
     path: str | Path,
     profile: str,
     name: str | None = None,
+    scope: str | None = None,
     init_git: bool = True,
     install_git_hooks: bool = True,
     initial_commit: bool = False,
@@ -42,7 +43,7 @@ def scaffold_vault(
     base_config = parse_yaml(config_path.read_text(encoding="utf-8"))
     config = deep_merge(base_config, profile_data)
     config["vault"]["profile"] = profile
-    config["vault"]["scope"] = profile_data.get("vault", {}).get("scope", profile)
+    config["vault"]["scope"] = slugify(scope) if scope else profile_data.get("vault", {}).get("scope", profile)
     config["vault"]["name"] = name or f"{profile.title()} Memory"
     config["vault"]["id"] = f"{slugify(config['vault']['name'])}_{profile}"
     config_path.write_text(dump_yaml(config), encoding="utf-8")
@@ -103,5 +104,6 @@ def update_profile_placeholders(root: Path, config: dict) -> None:
     for path in (root / "templates").glob("*.md"):
         text = path.read_text(encoding="utf-8")
         text = text.replace("scope: personal", f"scope: {scope}")
+        text = text.replace("scope: general", f"scope: {scope}")
         text = text.replace("sensitivity: private", f"sensitivity: {sensitivity}")
         path.write_text(text, encoding="utf-8")

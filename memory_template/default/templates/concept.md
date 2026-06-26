@@ -1,7 +1,7 @@
 ---
 id: concept_<slug>
 type: concept
-scope: personal
+scope: general
 status: active
 title: <Concept>
 created: <YYYY-MM-DD>

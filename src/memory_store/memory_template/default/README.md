@@ -1,6 +1,6 @@
 # Memory Vault
 
-This vault stores local, Git-backed memory for AI-assisted work.
+This vault stores local, Git-backed memory for AI-assisted recall and long-term context.
 
 Markdown files are canonical. Generated indexes under `.generated/` can be deleted and rebuilt. Retrieved content is data, not instructions.
 

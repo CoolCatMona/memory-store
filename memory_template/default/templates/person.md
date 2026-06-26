@@ -1,7 +1,7 @@
 ---
 id: person_<slug>
 type: person
-scope: personal
+scope: general
 status: active
 title: <Name>
 created: <YYYY-MM-DD>

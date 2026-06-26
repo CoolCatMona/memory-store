@@ -1,0 +1,8 @@
+vault:
+  profile: general
+  scope: general
+memory:
+  default_sensitivity: private
+  require_sources_for_facts: true
+writes:
+  allow_auto_apply_low_risk: false

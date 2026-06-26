@@ -1,7 +1,7 @@
 ---
 id: source_<date>_<slug>
 type: source
-scope: personal
+scope: general
 source_type: other
 title: <Source title>
 created: <YYYY-MM-DD>

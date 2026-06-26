@@ -1,7 +1,7 @@
 ---
 id: project_<slug>
 type: project
-scope: personal
+scope: general
 status: active
 title: <Project name>
 created: <YYYY-MM-DD>

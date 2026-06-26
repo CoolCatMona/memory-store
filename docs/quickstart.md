@@ -16,7 +16,21 @@ Use separate vaults for personal and work memory. Do not replace that boundary w
 
 ## Install The `mem` CLI
 
-Run these commands from the project checkout.
+Start from a fresh clone of the `memory-store` repository.
+
+PowerShell:
+
+```powershell
+git clone <memory-store-repo-url> memory-store
+cd memory-store
+```
+
+macOS or Linux:
+
+```sh
+git clone <memory-store-repo-url> memory-store
+cd memory-store
+```
 
 ### Recommended User Install
 
@@ -333,7 +347,7 @@ Open either vault folder directly in Obsidian. No Obsidian plugin is required. O
 
 ## Troubleshooting
 
-If `mem` is not found, reinstall with `pipx install .` from this project checkout or use the developer install command.
+If `mem` is not found, reinstall with `pipx install .` from the `memory-store` checkout or use the developer install command.
 
 If `mem doctor --offline` reports missing Git, install Git and rerun the command.
 

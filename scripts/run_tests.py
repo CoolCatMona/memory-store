@@ -11,7 +11,7 @@ ROOT = pathlib.Path(__file__).resolve().parents[1]
 
 def main() -> int:
     if not importlib.util.find_spec("pytest"):
-        print("pytest is required. Install test extras with: python -m pip install -e .[test]", file=sys.stderr)
+        print('pytest is required. Install test extras with: python -m pip install -e ".[test]"', file=sys.stderr)
         return 1
     return subprocess.call([sys.executable, "-m", "pytest"], cwd=ROOT)
 

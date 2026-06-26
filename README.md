@@ -1,6 +1,6 @@
-# Local Agent Memory Template
+# Memory Store
 
-This project implements a local-first, Git-backed memory vault template for AI agents.
+This project implements local-first, Git-backed memory vault tooling for AI agents.
 
 The canonical memory lives in Markdown files with YAML frontmatter. Generated indexes are rebuildable, and agent writes flow through proposed patches before durable memory changes are applied.
 

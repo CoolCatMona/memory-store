@@ -145,7 +145,76 @@ mem graph extraction configure --vault ~/Memory/main-memory --provider ollama --
 
 Use `mem graph extract-relationships --help` after a raw source has been ingested. Model output is returned as candidates; `--propose` creates a reviewable patch and still does not apply it.
 
-See [Generated indexes](indexes.md) for vector, graph, and relationship settings. Existing vaults can follow [Upgrade an existing vault](indexes.md#upgrade-an-existing-vault) without running `mem init` again. See [MCP setup](mcp.md) for manual agent configuration.
+See [Generated indexes](indexes.md) for vector, graph, and relationship settings.
+To update a vault you already use, follow the checklist below without running
+`mem init` again. See [MCP setup](mcp.md) for manual agent configuration.
+
+## Upgrade An Existing Vault
+
+The tool checkout and the vault are separate repositories. Pull updates in the
+`memory-store` checkout. Do not pull the tool repository into the vault, copy
+the template over the vault, or run `mem init` again.
+
+Replace `<memory-store-checkout>` and `<vault>` in the commands below with the
+two existing paths.
+
+1. Update and reinstall the tool:
+
+```sh
+cd <memory-store-checkout>
+git pull --ff-only
+uv tool install ".[all-local]" --force --reinstall-package memory-store
+mem --help
+```
+
+Reinstallation matters even when the project version did not change because it
+rebuilds the installed `mem` executable from the current checkout.
+
+2. Refresh each user/global agent integration that should use the vault:
+
+```sh
+mem setup agent codex --mode mcp --scope user --vault <vault> --verbose
+mem setup agent claude --mode mcp --scope user --vault <vault> --verbose
+```
+
+Use only the agents you have installed. `opencode` and `pi` are also supported.
+Setup updates Memory Store's managed blocks and merges MCP configuration; it
+does not replace unrelated content in existing instruction or config files.
+
+3. Close active agent sessions and start new ones. A stdio MCP client starts
+its own Memory Store server when the session opens, so no detached server is
+needed.
+
+4. Check the durable Markdown and rebuild the base index:
+
+```sh
+mem validate --vault <vault>
+mem index rebuild --vault <vault>
+```
+
+5. Rebuild only the optional layers already enabled for this vault:
+
+```sh
+mem vector rebuild --vault <vault>
+mem graph rebuild --vault <vault>
+mem obsidian rebuild-views --vault <vault>
+```
+
+Skip a command when that feature is disabled or the Obsidian view pack was not
+installed. These commands replace disposable files under `.generated/`; they
+do not rewrite notes, `memory.yaml`, pending proposals, or Git history.
+
+6. Verify the finished setup:
+
+```sh
+mem doctor --vault <vault> --offline
+mem doctor --vault <vault> --agent codex --scope user
+```
+
+Replace `codex` in the final command for each configured agent. Existing vaults
+do not need a schema migration for older relationships or the multi-agent write
+coordination settings. New configuration fields have backward-compatible
+defaults.
 
 ## Manual Alternative
 

@@ -34,7 +34,11 @@ Open a vault folder directly in Obsidian or any Markdown editor when you want to
 
 ### Existing Vaults And CLI Upgrades
 
-An existing vault is used directly. Upgrade the CLI and run `mem doctor --vault <vault>`; do not scaffold the vault again. `mem init` now refuses a non-empty destination so it cannot replace customized `memory.yaml`, indexes, registries, or notes.
+An existing vault is used directly. Follow the complete [existing-vault upgrade
+checklist](quickstart.md#upgrade-an-existing-vault) to reinstall the CLI,
+refresh agent integrations, and rebuild enabled generated layers. Do not
+scaffold the vault again. `mem init` refuses a non-empty destination so it
+cannot replace customized `memory.yaml`, indexes, registries, or notes.
 
 When reinstalling from a checkout that still has the same package version, force `uv` to rebuild the local package instead of reusing its cached wheel:
 

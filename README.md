@@ -59,6 +59,7 @@ Several agents can use one vault. They may create proposals independently; Memor
 ## More Docs
 
 - [Quickstart](docs/quickstart.md)
+- [Upgrade an existing vault](docs/quickstart.md#upgrade-an-existing-vault)
 - [Design](DESIGN.md)
 - [MCP setup](docs/mcp.md)
 - [Usage](docs/usage.md)

@@ -6,10 +6,12 @@ All generated artifacts live under `.generated/` and should stay out of Git. Que
 
 ## Upgrade An Existing Vault
 
-An existing vault does not need to be scaffolded again. Upgrade the installed tool from the Memory Store checkout, validate the durable Markdown, and rebuild only the enabled generated layers:
+First follow the [existing-vault upgrade checklist](quickstart.md#upgrade-an-existing-vault)
+to update the tool and agent integrations. An existing vault does not need to
+be scaffolded again. Validate its durable Markdown and rebuild only the enabled
+generated layers:
 
 ```sh
-uv tool install ".[all-local]" --force
 mem validate --vault <vault>
 mem index rebuild --vault <vault>
 mem vector rebuild --vault <vault>

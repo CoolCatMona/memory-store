@@ -13,10 +13,33 @@ dependencies = []
 
 [project.optional-dependencies]
 test = ["pytest>=8"]
+ingest = ["pypdf>=5,<7"]
 mcp = []
-vector = []
-graph = []
-all-local = []
+vector = ["sqlite-vec>=0.1,<0.2", "sentence-transformers>=5,<6"]
+graph = ["networkx>=3,<4"]
+graph-db = ["kuzu>=0.11,<0.12"]
+code-graph = [
+  "tree-sitter>=0.25,<0.26",
+  "tree-sitter-cpp>=0.23,<0.24",
+  "tree-sitter-java>=0.23,<0.24",
+  "tree-sitter-javascript>=0.25,<0.26",
+  "tree-sitter-python>=0.25,<0.26",
+]
+all-local = [
+  "pypdf>=5,<7",
+  "sqlite-vec>=0.1,<0.2",
+  "sentence-transformers>=5,<6",
+  "networkx>=3,<4",
+  "kuzu>=0.11,<0.12",
+  "tree-sitter>=0.25,<0.26",
+  "tree-sitter-cpp>=0.23,<0.24",
+  "tree-sitter-java>=0.23,<0.24",
+  "tree-sitter-javascript>=0.25,<0.26",
+  "tree-sitter-python>=0.25,<0.26",
+]
+
+[dependency-groups]
+dev = ["pytest>=8"]
 
 [project.scripts]
 mem = "memory_store.cli:main"

@@ -1,4 +1,5 @@
 .generated/
+.venv/
 __pycache__/
 *.py[cod]
 .pytest_cache/
@@ -8,8 +9,10 @@ __pycache__/
 *.bak
 .env
 .env.*
+!.env.example
 *.key
 *.pem
 dist/
 build/
 *.egg-info/
+docs/reference/

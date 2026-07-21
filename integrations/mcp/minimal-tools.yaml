@@ -2,4 +2,7 @@ tools:
   - memory_status
   - memory_search
   - memory_read
+  - memory_propose_note
+  - memory_graph_propose_relationship
+  - memory_graph_propose_relationships
   - memory_propose_patch

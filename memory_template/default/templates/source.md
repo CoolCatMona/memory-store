@@ -10,6 +10,7 @@ sensitivity: private
 hash: null
 origin: null
 related_pages: []
+relationships: []
 ---
 
 # <Source title>

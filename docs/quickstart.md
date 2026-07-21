@@ -1,363 +1,160 @@
 # Quickstart
 
-This project gives AI agents a local, inspectable memory store.
+Memory Store has two separate parts:
 
-The durable memory is a Git repository full of Markdown files with YAML frontmatter. Generated indexes live under `.generated/` and can be rebuilt. Agents are clients: they can search, read, summarize, ingest sources, and propose patches, but durable memory changes should stay reviewable through Git.
+- This `memory-store` checkout is the tool and vault template.
+- A vault is the separate folder that holds your Markdown notes and its own Git history.
 
-Use it for whatever long-term memory you need: a second brain, research notebook, project context, reading notes, family history, or work memory. Create separate vaults when the boundary matters. Personal and work are built-in profile examples, not the only modes.
+Install the tool once. Then create or connect a vault and configure the agent to use that vault from any project folder.
 
-## What You Need
+## 1. Install Prerequisites
 
-- Python 3.10 or newer.
-- Git.
-- A terminal.
-- Optional: Obsidian or any Markdown editor.
-- Optional: an agent that can run shell commands or connect to a local stdio MCP server.
+Install Git from [git-scm.com](https://git-scm.com/downloads), then confirm it is available:
 
-## Install The `mem` CLI
+```sh
+git --version
+```
 
-Start from a fresh clone of the `memory-store` repository.
+Install `uv` with the official installer.
 
-PowerShell:
+macOS or Linux:
+
+```sh
+curl -LsSf https://astral.sh/uv/install.sh | sh
+```
+
+Windows PowerShell:
 
 ```powershell
+powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+```
+
+Open a new terminal if the installer asks you to, then confirm:
+
+```sh
+uv --version
+```
+
+## 2. Install Memory Store
+
+Clone this repository, enter the checkout, and install the CLI with the local optional features included:
+
+```sh
 git clone <memory-store-repo-url> memory-store
 cd memory-store
+uv tool install ".[all-local]"
+uv tool update-shell
 ```
 
-macOS or Linux:
+`all-local` includes PDF import, local vector search, Kuzu, and code-graph parsers. It does not start a service or send vault content anywhere.
+
+Open a new terminal if `mem` is not available yet. Return to the `memory-store` checkout and check the installation:
 
 ```sh
-git clone <memory-store-repo-url> memory-store
-cd memory-store
-```
-
-### Recommended User Install
-
-This installs the CLI in an isolated environment and makes `mem` available on your PATH.
-
-PowerShell:
-
-```powershell
-py -m pip install --user pipx
-py -m pipx ensurepath
-# Close and reopen the terminal if this is the first pipx install.
-pipx install .
 mem --help
 ```
 
-macOS or Linux:
+For a smaller install, use `uv tool install .` instead. Keep the terminal in this checkout when running the guided installer so it can offer any missing optional dependencies.
+
+## 3. Create And Connect A Vault
+
+Run the installer:
 
 ```sh
-python3 -m pip install --user pipx
-python3 -m pipx ensurepath
-# Close and reopen the terminal if this is the first pipx install.
-pipx install .
-mem --help
+mem install
 ```
 
-### Developer Install
+The installer shows one step at a time. Use the arrow keys to move, Space to select multiple items, and Enter to continue. It asks you to:
 
-Use this when you are changing this project locally.
+1. Create a new vault or connect an existing vault.
+2. Choose the vault path and display name.
+3. Choose optional local layers: semantic search, graph queries, relationship extraction, and Obsidian views.
+4. Choose the agent to configure.
+5. Choose `User/global` setup so the agent can use the vault from any project folder.
+6. Review the generated integration files before they are written.
 
-PowerShell:
+Choose semantic search if related wording should match even when the exact words differ. Choose graph queries if you want to follow sources, decisions, owners, aliases, and explicit fact relationships. Choose relationship extraction if an installed local Ollama model should suggest evidence-backed edge facts for review. Extraction never applies its own output. Vector and graph data are generated local indexes over Markdown and can be rebuilt at any time.
 
-```powershell
-python -m pip install -e ".[test]"
-python scripts/run_tests.py
-mem --help
-```
-
-macOS or Linux:
+For an installation preview that changes nothing:
 
 ```sh
-python3 -m pip install -e '.[test]'
-python3 scripts/run_tests.py
-mem --help
+mem install --dry-run
 ```
 
-## Create A Vault
+## 4. Verify The Setup
 
-Pick a local folder that you control. These examples use a `Memory` folder under your home directory.
-
-PowerShell:
-
-```powershell
-$MemoryRoot = "$HOME\Memory"
-mem init --path "$MemoryRoot\main-memory" --name "Main Memory" --initial-commit
-```
-
-macOS or Linux:
+Replace `~/Memory/main-memory` with your vault path:
 
 ```sh
-MEMORY_ROOT="$HOME/Memory"
-mem init --path "$MEMORY_ROOT/main-memory" --name "Main Memory" --initial-commit
+mem doctor --vault ~/Memory/main-memory --offline
+mem validate --vault ~/Memory/main-memory
+mem index check --vault ~/Memory/main-memory
+mem graph check --vault ~/Memory/main-memory
+mem doctor --vault ~/Memory/main-memory --agent codex --scope user
 ```
 
-This uses the default `general` profile. Each vault is its own Git repository.
+Replace `codex` with `claude`, `opencode`, or `pi` when needed. Start a new agent session after setup so it reads the generated MCP configuration.
 
-Use a custom scope when the vault has a specific domain:
+## 5. Use The Vault
+
+Search and read memory from any working directory by passing the vault path:
 
 ```sh
-mem init --profile general --scope family-history --path "$MEMORY_ROOT/family-history" --name "Family History"
-mem init --profile research --scope climate-notes --path "$MEMORY_ROOT/climate-notes" --name "Climate Notes"
+mem search "project decision" --vault ~/Memory/main-memory --json
+mem read wiki/projects/example.md --vault ~/Memory/main-memory --json
 ```
 
-Use personal/work/client profiles when those policies are useful:
+Create a reviewable note proposal when you want to add a durable note:
 
 ```sh
-mem init --profile personal --path "$MEMORY_ROOT/personal-memory" --name "Personal Memory"
-mem init --profile work --path "$MEMORY_ROOT/work-memory" --name "Work Memory"
-mem init --profile client --scope client-acme --path "$MEMORY_ROOT/client-acme" --name "Client Acme Memory"
+mem propose-note --vault ~/Memory/main-memory --title "Use phased rollout" --type decision --content "Adopt a phased rollout for the onboarding change." --evidence "The planning review approved a phased rollout."
+mem validate-patch <patch-id> --vault ~/Memory/main-memory
 ```
 
-## Verify Each Vault
-
-PowerShell:
-
-```powershell
-mem doctor --vault "$MemoryRoot\main-memory" --offline
-mem validate --vault "$MemoryRoot\main-memory"
-mem index rebuild --vault "$MemoryRoot\main-memory"
-mem index check --vault "$MemoryRoot\main-memory"
-```
-
-macOS or Linux:
+Apply a proposal only after it has been reviewed and explicitly approved:
 
 ```sh
-mem doctor --vault "$MEMORY_ROOT/main-memory" --offline
-mem validate --vault "$MEMORY_ROOT/main-memory"
-mem index rebuild --vault "$MEMORY_ROOT/main-memory"
-mem index check --vault "$MEMORY_ROOT/main-memory"
+mem apply-patch <patch-id> --vault ~/Memory/main-memory
 ```
 
-`mem doctor --offline` should report local readiness. A missing Git hook is a warning, not a blocker, but normal scaffolded vaults install hooks by default.
+The vault is the repository you commit. This checkout is only committed when changing Memory Store itself. Do not commit `.generated/` artifacts or local `.env` files.
 
-## Integrate An Agent
+## 6. Tune A Vault
 
-Run setup inside each vault you want the agent to use. This keeps each memory domain scoped separately.
+`memory.yaml` at the top of the vault controls its name, boundary, access rules, and retrieval limits. A new vault includes safe defaults. The most useful retrieval controls are:
 
-Always preview first:
+```yaml
+retrieval:
+  default_limit: 5
+  max_limit: 20
+  context_max_chars: 6000
+  source_path_limit: 4
+  related_limit: 8
+  graph:
+    default_layer: memory
+```
+
+`context_max_chars` limits snippets and source excerpts returned by one search. It does not limit the number of notes in the vault. `default_layer: memory` keeps graph results focused on notes when a code graph is also attached.
+
+Relationship extraction is optional and disabled by default. The installer can configure a local Ollama model. For manual setup:
 
 ```sh
-mem setup agent codex --mode mcp --scope project --dry-run
+ollama pull qwen3:4b
+mem graph extraction configure --vault ~/Memory/main-memory --provider ollama --model qwen3:4b
 ```
 
-Then run the real setup command for your agent.
+Use `mem graph extract-relationships --help` after a raw source has been ingested. Model output is returned as candidates; `--propose` creates a reviewable patch and still does not apply it.
 
-### Codex
+See [Generated indexes](indexes.md) for vector, graph, and relationship settings. Existing vaults can follow [Upgrade an existing vault](indexes.md#upgrade-an-existing-vault) without running `mem init` again. See [MCP setup](mcp.md) for manual agent configuration.
 
-Recommended MCP setup:
+## Manual Alternative
+
+Use this only when you do not want the guided installer:
 
 ```sh
-cd /path/to/main-memory
-mem setup agent codex --mode mcp --scope project
-mem doctor --agent codex
+mem init --path ~/Memory/main-memory --name "Main Memory" --initial-commit
+mem setup agent codex --vault ~/Memory/main-memory --mode mcp --scope user --verbose
+mem doctor --vault ~/Memory/main-memory --agent codex --scope user
 ```
 
-This writes:
-
-- `AGENTS.md`
-- `.codex/config.toml`
-
-CLI-only setup:
-
-```sh
-mem setup agent codex --mode cli --scope project
-mem doctor --agent codex
-```
-
-Start Codex from the vault folder so it reads the project instructions and config.
-
-### Claude Code
-
-Recommended MCP setup:
-
-```sh
-cd /path/to/main-memory
-mem setup agent claude --mode mcp --scope project
-mem doctor --agent claude
-```
-
-This writes:
-
-- `AGENTS.md`
-- `CLAUDE.md`
-- `.mcp.json`
-
-CLI-only setup:
-
-```sh
-mem setup agent claude --mode cli --scope project
-mem doctor --agent claude
-```
-
-CLI-only setup writes `CLAUDE.md` and `.claude/settings.json` with a narrow command allowlist.
-
-### OpenCode
-
-Recommended MCP setup:
-
-```sh
-cd /path/to/main-memory
-mem setup agent opencode --mode mcp --scope project
-mem doctor --agent opencode
-```
-
-This writes:
-
-- `AGENTS.md`
-- `opencode.jsonc`
-
-CLI-only setup:
-
-```sh
-mem setup agent opencode --mode cli --scope project
-mem doctor --agent opencode
-```
-
-### Pi
-
-Recommended CLI setup:
-
-```sh
-cd /path/to/main-memory
-mem setup agent pi --mode cli --scope project
-mem doctor --agent pi
-```
-
-This writes:
-
-- `AGENTS.md`
-- `.pi/README.md`
-
-MCP adapter setup:
-
-```sh
-mem setup agent pi --mode mcp-adapter --scope project
-mem doctor --agent pi
-```
-
-This also writes `.pi/mcp.json`.
-
-### Several Agents In One Vault
-
-Start with CLI instructions for every supported agent:
-
-```sh
-cd /path/to/main-memory
-mem setup agent all --mode cli --scope project
-mem doctor --agent codex
-mem doctor --agent claude
-mem doctor --agent opencode
-mem doctor --agent pi
-```
-
-Then add MCP mode for the agents that support it:
-
-```sh
-mem setup agent codex --mode mcp --scope project
-mem setup agent claude --mode mcp --scope project
-mem setup agent opencode --mode mcp --scope project
-```
-
-Current limitation: `--scope user` is intentionally rejected until global per-agent config paths are implemented. Use `--scope project`.
-
-## Confirm The Agent Is Fully Integrated
-
-Integration is complete when all of these are true:
-
-1. The agent is started from the vault folder.
-2. `AGENTS.md` exists in that folder.
-3. Any agent-specific config file listed above exists.
-4. `mem doctor --agent <agent>` reports an `agent_config` pass.
-5. `mem search "test" --json` runs from that folder.
-6. For MCP mode, the agent can see the `local-memory` MCP server and its memory tools.
-
-If an agent starts from a different project folder, it may not read this vault's project-scoped config. In that case, start the agent inside the vault or pass `--vault /path/to/vault` in your own command workflow.
-
-## MCP Mode
-
-MCP is optional. The CLI works without it.
-
-Agent config files generated by `mem setup agent ... --mode mcp` start the local stdio server on demand:
-
-```sh
-mem mcp serve --vault . --scope general --transport stdio --tool-profile minimal
-```
-
-The minimal tool profile exposes:
-
-- `memory_status`
-- `memory_search`
-- `memory_read`
-- `memory_propose_patch`
-
-The server does not expose automatic patch application in the default profile.
-
-## Use The Vault
-
-### Search
-
-```sh
-mem search "project decision" --vault /path/to/main-memory --json
-```
-
-### Read A Page
-
-```sh
-mem read wiki/projects/example.md --vault /path/to/main-memory --json
-```
-
-### Ingest A Source
-
-Use ingestion for source material that durable memory can cite later.
-
-```sh
-mem ingest ./notes.md --vault /path/to/main-memory --type manual_note --title "Planning notes" --candidate
-mem index rebuild --vault /path/to/main-memory
-```
-
-The raw source goes under `raw/`. If `--candidate` is used, a draft review note is created under `inbox/candidates/`.
-
-### Propose Durable Memory Changes
-
-Durable writes should go through patches.
-
-`mem propose` stores the supplied unified diff as a reviewable patch. `mem apply-patch` changes durable files only when the patch contains a valid non-empty diff.
-
-```sh
-mem propose --vault /path/to/main-memory --summary "Add project decision" --diff-file changes.diff
-mem validate-patch patch_... --vault /path/to/main-memory
-mem apply-patch patch_... --vault /path/to/main-memory
-```
-
-Agents should propose patches. A human should review and approve before applying them.
-
-## Use Obsidian
-
-Open either vault folder directly in Obsidian. No Obsidian plugin is required. Obsidian edits Markdown files; `mem validate`, `mem index rebuild`, and Git history keep the agent-facing side consistent.
-
-## Daily Workflow
-
-1. Start the agent from the vault you want it to use.
-2. Ask the agent to search memory before answering questions about prior decisions, people, projects, preferences, or research.
-3. Keep raw evidence under `raw/`.
-4. Put durable synthesized pages under `wiki/`.
-5. Ask the agent to create a patch proposal for long-term updates.
-6. Run `mem validate` and `mem index rebuild` after accepted changes.
-7. Commit reviewed changes with Git.
-
-## Troubleshooting
-
-If `mem` is not found, reinstall with `pipx install .` from the `memory-store` checkout or use the developer install command.
-
-If `mem doctor --offline` reports missing Git, install Git and rerun the command.
-
-If search returns no results, run:
-
-```sh
-mem index rebuild --vault /path/to/vault
-```
-
-If an agent cannot see MCP tools, confirm that the generated config file is in the vault where the agent starts and that the config points to the same vault path.
+Do not run `mem init` on an existing vault. Tool upgrades and index rebuilds do not require creating the vault again.

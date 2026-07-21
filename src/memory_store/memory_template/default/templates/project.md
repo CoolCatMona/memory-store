@@ -11,6 +11,7 @@ confidence: medium
 sensitivity: private
 owners: []
 sources: []
+relationships: []
 review_after: null
 ---
 

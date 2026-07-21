@@ -1,3 +1,5 @@
+"""Path and secret-scan guards used by validators and readers."""
+
 from __future__ import annotations
 
 import re
@@ -17,6 +19,15 @@ SECRET_PATTERNS: list[tuple[str, re.Pattern[str]]] = [
 
 
 def normalize_rel(path: str | Path) -> str:
+    """Normalize a relative path for policy checks.
+
+    Args:
+        path: Path-like value to normalize.
+
+    Returns:
+        Slash-separated path with leading ``./`` removed.
+    """
+
     rel = to_posix_path(path)
     while rel.startswith("./"):
         rel = rel[2:]
@@ -24,12 +35,31 @@ def normalize_rel(path: str | Path) -> str:
 
 
 def is_cross_vault_reference(path: str | Path) -> bool:
+    """Return whether a path escapes the current vault boundary.
+
+    Args:
+        path: Path-like value to check.
+
+    Returns:
+        ``True`` when the path is absolute, parent-relative, or drive-qualified.
+    """
+
     rel = normalize_rel(path)
     parts = [part for part in rel.split("/") if part]
     return rel.startswith("../") or rel == ".." or ".." in parts or rel.startswith("/") or re.match(r"^[A-Za-z]:/", rel) is not None
 
 
 def is_denied_path(path: str | Path, denied_paths: list[str] | None) -> bool:
+    """Return whether a path falls under configured denied paths.
+
+    Args:
+        path: Path-like value to check.
+        denied_paths: Denied path prefixes from ``memory.yaml``.
+
+    Returns:
+        ``True`` when the path is blocked.
+    """
+
     rel = normalize_rel(path)
     parts = [part for part in rel.split("/") if part and part != "."]
     denied = [normalize_rel(item).strip("/") for item in denied_paths or []]
@@ -41,15 +71,42 @@ def is_denied_path(path: str | Path, denied_paths: list[str] | None) -> bool:
 
 
 def is_generated_path(path: str | Path) -> bool:
+    """Return whether a path points at generated artifacts.
+
+    Args:
+        path: Path-like value to check.
+
+    Returns:
+        ``True`` for ``.generated`` or its descendants.
+    """
+
     rel = normalize_rel(path)
     return rel == ".generated" or rel.startswith(".generated/")
 
 
 def scan_text_for_secrets(text: str) -> list[str]:
+    """Scan text for configured secret-like patterns.
+
+    Args:
+        text: Text to scan.
+
+    Returns:
+        Secret pattern codes that matched.
+    """
+
     return [code for code, pattern in SECRET_PATTERNS if pattern.search(text)]
 
 
 def scan_file_for_secrets(path: str | Path) -> list[str]:
+    """Scan a UTF-8 text file for secret-like patterns.
+
+    Args:
+        path: File path to scan.
+
+    Returns:
+        Secret pattern codes that matched. Binary files return an empty list.
+    """
+
     try:
         text = Path(path).read_text(encoding="utf-8")
     except UnicodeDecodeError:

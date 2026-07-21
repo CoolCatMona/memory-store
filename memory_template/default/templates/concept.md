@@ -11,6 +11,7 @@ confidence: medium
 sensitivity: private
 aliases: []
 sources: []
+relationships: []
 review_after: null
 ---
 

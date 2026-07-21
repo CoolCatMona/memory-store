@@ -30,12 +30,48 @@ memory:
   default_sensitivity: private
   review_after_days: 90
 retrieval:
-  default_limit: 12
+  # Bounds the evidence returned by one search; it does not limit the vault.
+  default_limit: 5
+  max_limit: 20
+  candidate_multiplier: 3
+  context_max_chars: 6000
+  snippet_chars: 240
+  source_path_limit: 4
+  source_snippet_limit: 1
+  source_snippet_chars: 360
+  fact_limit_per_result: 2
+  fact_statement_chars: 240
+  related_per_result: 2
+  related_limit: 8
   enable_full_text: true
   enable_vector: false
+  vector:
+    backend: sqlite-vec
+    embedder: sentence-transformers
+    model: BAAI/bge-small-en-v1.5
+    dimensions: 384
+    chunk_chars: 1200
+    allow_remote: false
   enable_graph: false
+  graph:
+    backend: json
+    # Keep memory queries readable when an optional code graph is also enabled.
+    default_layer: memory
+    code_sources: []
   expand_backlinks: true
   include_recent_log_entries: true
+extraction:
+  # Model output is candidate data only. It never bypasses patch review.
+  enabled: false
+  provider: ollama
+  model: ""
+  max_facts: 10
+  max_source_chars: 24000
+  entity_limit: 500
+  entity_catalog_chars: 50000
+  aliases_per_page: 10
+  allow_remote: false
+  remote_max_sensitivity: public
 writes:
   require_patch_for_all_agent_writes: true
   allow_auto_apply_low_risk: false

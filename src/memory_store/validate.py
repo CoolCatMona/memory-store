@@ -1,14 +1,17 @@
+"""Vault validation rules for structure, frontmatter, links, and safety."""
+
 from __future__ import annotations
 
 import json
 from dataclasses import dataclass, field
 from datetime import date
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 from .config import load_config, to_posix_path
 from .gitops import generated_staged_files, raw_staged_modifications, staged_files
 from .markdown import extract_links, read_markdown
+from .relationships import PREDICATE_RE, relationship_details, relationship_identity
 from .security import is_cross_vault_reference, is_denied_path, scan_file_for_secrets
 
 REQUIRED_FILES = [
@@ -20,6 +23,7 @@ REQUIRED_FILES = [
     "log.md",
     "CHANGELOG.md",
     ".gitignore",
+    ".gitattributes",
 ]
 
 REQUIRED_DIRS = [
@@ -107,6 +111,8 @@ VALID_SENSITIVITY = {"public", "private", "internal", "confidential", "restricte
 
 @dataclass
 class Finding:
+    """A validation finding."""
+
     code: str
     path: str
     message: str
@@ -114,20 +120,42 @@ class Finding:
 
 @dataclass
 class ValidationReport:
+    """Accumulated validation report."""
+
     errors: list[Finding] = field(default_factory=list)
     warnings: list[Finding] = field(default_factory=list)
 
     @property
     def status(self) -> str:
+        """Return pass/fail status for the report."""
         return "fail" if self.errors else "pass"
 
     def error(self, code: str, path: str, message: str) -> None:
+        """Add an error finding.
+
+        Args:
+            code: Machine-readable finding code.
+            path: Vault-relative path.
+            message: Human-readable explanation.
+        """
         self.errors.append(Finding(code, path, message))
 
     def warning(self, code: str, path: str, message: str) -> None:
+        """Add a warning finding.
+
+        Args:
+            code: Machine-readable finding code.
+            path: Vault-relative path.
+            message: Human-readable explanation.
+        """
         self.warnings.append(Finding(code, path, message))
 
     def as_dict(self) -> dict[str, Any]:
+        """Serialize the report.
+
+        Returns:
+            Dictionary representation of errors, warnings, and status.
+        """
         return {
             "status": self.status,
             "errors": [finding.__dict__ for finding in self.errors],
@@ -135,7 +163,25 @@ class ValidationReport:
         }
 
 
-def validate_vault(vault_path: str | Path, changed_only: bool = False, strict: bool = False, write_report: bool = True) -> dict[str, Any]:
+def validate_vault(
+    vault_path: str | Path,
+    changed_only: bool = False,
+    strict: bool = False,
+    write_report: bool = True,
+    paths: list[str] | None = None,
+) -> dict[str, Any]:
+    """Validate a memory vault.
+
+    Args:
+        vault_path: Path to the memory vault.
+        changed_only: Whether to validate staged Markdown files only when possible.
+        strict: Whether warnings such as broken links should become errors.
+        write_report: Whether to write a generated lint report.
+        paths: Optional vault-relative paths to validate instead of scanning every memory page.
+
+    Returns:
+        Validation report dictionary.
+    """
     root = Path(vault_path).resolve()
     report = ValidationReport()
     config: dict[str, Any] = {}
@@ -161,7 +207,7 @@ def validate_vault(vault_path: str | Path, changed_only: bool = False, strict: b
     for path in raw_staged_modifications(root):
         report.error("raw_modified", path, "Existing raw files must not be modified without an explicit override.")
 
-    files = markdown_files_to_validate(root, changed_only)
+    files = markdown_files_to_validate(root, changed_only, paths)
     for path in files:
         rel = to_posix_path(path.relative_to(root))
         if is_denied_path(rel, denied_paths):
@@ -184,6 +230,12 @@ def validate_vault(vault_path: str | Path, changed_only: bool = False, strict: b
 
 
 def check_structure(root: Path, report: ValidationReport) -> None:
+    """Check required vault files and directories.
+
+    Args:
+        root: Resolved vault root.
+        report: Report to update.
+    """
     for file_path in REQUIRED_FILES:
         if not (root / file_path).is_file():
             report.error("missing_file", file_path, f"Required file is missing: {file_path}")
@@ -192,26 +244,85 @@ def check_structure(root: Path, report: ValidationReport) -> None:
             report.error("missing_directory", dir_path, f"Required directory is missing: {dir_path}")
 
 
-def markdown_files_to_validate(root: Path, changed_only: bool) -> list[Path]:
+def markdown_files_to_validate(root: Path, changed_only: bool, paths: list[str] | None = None) -> list[Path]:
+    """Select Markdown files that should be validated.
+
+    Args:
+        root: Resolved vault root.
+        changed_only: Whether to prefer staged Markdown files.
+        paths: Optional vault-relative paths to validate.
+
+    Returns:
+        Markdown file paths to validate.
+    """
+    if paths is not None:
+        selected: list[Path] = []
+        seen: set[str] = set()
+        for item in paths:
+            rel = to_posix_path(item)
+            if rel in seen:
+                continue
+            seen.add(rel)
+            if not is_validatable_markdown_path(rel):
+                continue
+            path = root / rel
+            if path.exists():
+                selected.append(path)
+        return selected
     if changed_only:
-        staged = [root / path for _, path in staged_files(root) if path.endswith(".md")]
-        if staged:
-            return [path for path in staged if path.exists()]
+        staged_markdown = [path for _, path in staged_files(root) if PurePosixPath(path).suffix.lower() == ".md"]
+        if staged_markdown:
+            return [
+                root / path
+                for path in staged_markdown
+                if is_validatable_markdown_path(path) and (root / path).exists()
+            ]
     files: list[Path] = []
     for base in ["wiki", "raw", "inbox/candidates"]:
         folder = root / base
         if folder.exists():
-            files.extend(path for path in folder.rglob("*.md") if path.name.upper() != "README.MD")
+            files.extend(
+                path
+                for path in folder.rglob("*.md")
+                if is_validatable_markdown_path(to_posix_path(path.relative_to(root)))
+            )
     return files
 
 
+def is_validatable_markdown_path(path: str) -> bool:
+    """Return whether a vault-relative path is a memory page to validate.
+
+    Args:
+        path: Vault-relative path using either platform's separators.
+
+    Returns:
+        ``True`` for non-README Markdown pages in validated vault areas.
+    """
+
+    rel = PurePosixPath(to_posix_path(path))
+    if rel.suffix.lower() != ".md" or rel.name.upper() == "README.MD":
+        return False
+    parts = rel.parts
+    return bool(parts) and (parts[0] in {"wiki", "raw"} or parts[:2] == ("inbox", "candidates"))
+
+
 def validate_wiki_page(root: Path, rel: str, config: dict[str, Any], report: ValidationReport, strict: bool) -> None:
+    """Validate a durable wiki page.
+
+    Args:
+        root: Resolved vault root.
+        rel: Vault-relative page path.
+        config: Loaded vault configuration.
+        report: Report to update.
+        strict: Whether warnings such as broken links should become errors.
+    """
     frontmatter, body = read_markdown(root / rel)
     if not frontmatter:
         report.error("missing_frontmatter", rel, "Durable wiki pages require YAML frontmatter.")
         return
     check_required_fields(frontmatter, REQUIRED_WIKI_FIELDS, rel, report)
     check_common_frontmatter(frontmatter, rel, config, report)
+    check_relationships(root, frontmatter, rel, config, report)
     page_type = frontmatter.get("type")
     sources = frontmatter.get("sources") or []
     status = frontmatter.get("status")
@@ -251,6 +362,14 @@ def validate_wiki_page(root: Path, rel: str, config: dict[str, Any], report: Val
 
 
 def validate_source_page(root: Path, rel: str, config: dict[str, Any], report: ValidationReport) -> None:
+    """Validate a raw source page.
+
+    Args:
+        root: Resolved vault root.
+        rel: Vault-relative source path.
+        config: Loaded vault configuration.
+        report: Report to update.
+    """
     frontmatter, _ = read_markdown(root / rel)
     if not frontmatter:
         report.error("missing_frontmatter", rel, "Raw source files require source frontmatter.")
@@ -259,9 +378,18 @@ def validate_source_page(root: Path, rel: str, config: dict[str, Any], report: V
     if frontmatter.get("type") != "source":
         report.error("invalid_source_type", rel, "Raw source frontmatter must use type: source.")
     check_common_frontmatter(frontmatter, rel, config, report, source=True)
+    check_relationships(root, frontmatter, rel, config, report)
 
 
 def validate_candidate_page(root: Path, rel: str, config: dict[str, Any], report: ValidationReport) -> None:
+    """Validate a candidate memory page.
+
+    Args:
+        root: Resolved vault root.
+        rel: Vault-relative candidate path.
+        config: Loaded vault configuration.
+        report: Report to update.
+    """
     frontmatter, _ = read_markdown(root / rel)
     if not frontmatter:
         report.error("missing_frontmatter", rel, "Candidate memory files require frontmatter.")
@@ -270,9 +398,18 @@ def validate_candidate_page(root: Path, rel: str, config: dict[str, Any], report
         if field_name not in frontmatter:
             report.error("missing_field", rel, f"Candidate file is missing `{field_name}`.")
     check_common_frontmatter(frontmatter, rel, config, report, candidate=True)
+    check_relationships(root, frontmatter, rel, config, report)
 
 
 def check_required_fields(frontmatter: dict[str, Any], required: list[str], rel: str, report: ValidationReport) -> None:
+    """Check required frontmatter keys.
+
+    Args:
+        frontmatter: Parsed YAML frontmatter.
+        required: Required field names.
+        rel: Vault-relative page path.
+        report: Report to update.
+    """
     for field_name in required:
         if field_name not in frontmatter:
             report.error("missing_field", rel, f"Missing required frontmatter field `{field_name}`.")
@@ -286,6 +423,16 @@ def check_common_frontmatter(
     source: bool = False,
     candidate: bool = False,
 ) -> None:
+    """Check fields shared across page types.
+
+    Args:
+        frontmatter: Parsed YAML frontmatter.
+        rel: Vault-relative page path.
+        config: Loaded vault configuration.
+        report: Report to update.
+        source: Whether the page is a raw source.
+        candidate: Whether the page is a candidate page.
+    """
     scope = frontmatter.get("scope")
     config_scope = config.get("vault", {}).get("scope")
     if scope and config_scope and scope != config_scope:
@@ -306,7 +453,86 @@ def check_common_frontmatter(
         report.error("missing_sensitivity", rel, "Work pages require a sensitivity label.")
 
 
+def check_relationships(
+    root: Path,
+    frontmatter: dict[str, Any],
+    rel: str,
+    config: dict[str, Any],
+    report: ValidationReport,
+) -> None:
+    """Validate explicit subject-predicate-object relationship entries."""
+
+    relationships = frontmatter.get("relationships")
+    if relationships is None:
+        return
+    if not isinstance(relationships, list):
+        report.error("invalid_relationships", rel, "`relationships` must be a list of predicate/target mappings.")
+        return
+
+    denied_paths = config.get("access", {}).get("denied_paths", [])
+    seen: set[tuple[str, ...]] = set()
+    for index, item in enumerate(relationships):
+        field = f"relationships[{index}]"
+        if not isinstance(item, dict):
+            report.error("invalid_relationship", rel, f"`{field}` must contain `predicate` and `target`.")
+            continue
+        predicate = item.get("predicate")
+        target = item.get("target")
+        if not isinstance(predicate, str) or not PREDICATE_RE.fullmatch(predicate):
+            report.error(
+                "invalid_relationship_predicate",
+                rel,
+                f"`{field}.predicate` must use UPPER_SNAKE_CASE, for example `IS_FOR`.",
+            )
+            continue
+        if not isinstance(target, str) or not target.strip():
+            report.error("invalid_relationship_target", rel, f"`{field}.target` must be a page id or vault-relative path.")
+            continue
+        try:
+            details = relationship_details(item)
+        except ValueError as exc:
+            report.error("invalid_relationship_detail", rel, f"`{field}` is invalid: {exc}")
+            continue
+        target = to_posix_path(target.strip())
+        if is_cross_vault_reference(target):
+            report.error("cross_vault_relationship", rel, f"Relationship target escapes the vault: {target}")
+            continue
+        if is_denied_path(target, denied_paths):
+            report.error("denied_relationship", rel, f"Relationship target is denied by policy: {target}")
+            continue
+        if "/" in target:
+            if not target.startswith(("wiki/", "raw/", "inbox/candidates/")) or not target.endswith(".md"):
+                report.error(
+                    "invalid_relationship_target",
+                    rel,
+                    f"Relationship paths must point to a Markdown page under wiki/, raw/, or inbox/candidates/: {target}",
+                )
+                continue
+            if not (root / target).is_file():
+                report.error("missing_relationship_target", rel, f"Relationship target does not exist: {target}")
+        evidence = details.get("evidence")
+        if evidence:
+            evidence_path = to_posix_path(evidence).removeprefix("./")
+            if not evidence_path.startswith("raw/"):
+                report.error("invalid_relationship_evidence", rel, f"`{field}.evidence` must point to a source under raw/.")
+            else:
+                check_source_reference(root, rel, evidence_path, config, report)
+        key = relationship_identity({"predicate": predicate, "target": target, **details})
+        if key in seen:
+            report.warning("duplicate_relationship", rel, f"Duplicate relationship `{predicate}` -> `{target}`.")
+        seen.add(key)
+
+
 def check_source_reference(root: Path, rel: str, source: Any, config: dict[str, Any], report: ValidationReport) -> None:
+    """Validate one source reference.
+
+    Args:
+        root: Resolved vault root.
+        rel: Vault-relative page path that references the source.
+        source: Source reference value.
+        config: Loaded vault configuration.
+        report: Report to update.
+    """
     if not isinstance(source, str):
         report.error("invalid_source", rel, "Sources must be path strings.")
         return

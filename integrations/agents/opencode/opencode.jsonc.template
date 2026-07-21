@@ -5,7 +5,7 @@
       "type": "local",
       "command": ["mem", "mcp", "serve", "--vault", "/ABSOLUTE/PATH/TO/VAULT", "--scope", "work"],
       "enabled": true,
-      "timeout": 5000
+      "timeout": 15000
     }
   }
 }

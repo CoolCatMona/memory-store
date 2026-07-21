@@ -11,6 +11,7 @@ confidence: medium
 sensitivity: private
 claims: []
 sources: []
+relationships: []
 resolution: null
 resolved_at: null
 ---

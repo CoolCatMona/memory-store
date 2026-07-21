@@ -1,3 +1,5 @@
+"""Readiness checks for vaults, offline operation, and agent integration."""
+
 from __future__ import annotations
 
 import shutil
@@ -6,12 +8,34 @@ from pathlib import Path
 from typing import Any
 
 from .config import load_config
-from .gitops import is_git_repo
+from .gitops import git_worktree_root, is_git_root
+from .graph import check_graph
 from .validate import validate_vault
+from .vectors import vector_doctor
 
 
-def run_doctor(vault_path: str | Path = ".", offline: bool = False, agent: str | None = None) -> dict[str, Any]:
+def run_doctor(
+    vault_path: str | Path = ".",
+    offline: bool = False,
+    agent: str | None = None,
+    setup_scope: str = "project",
+    home_path: str | Path | None = None,
+) -> dict[str, Any]:
+    """Run local readiness checks for a vault.
+
+    Args:
+        vault_path: Path to a memory vault.
+        offline: Include local-only provider checks when true.
+        agent: Optional agent name to verify.
+        setup_scope: Agent setup scope to check, either ``project`` or ``user``.
+        home_path: Optional home directory override for tests.
+
+    Returns:
+        Status dictionary with individual checks.
+    """
+
     root = Path(vault_path).resolve()
+    home = Path(home_path).resolve() if home_path else Path.home()
     checks: list[dict[str, Any]] = []
     checks.append(check("git_available", shutil.which("git") is not None, "Git is available.", "Git was not found on PATH."))
     checks.append(check("sqlite_available", sqlite3.sqlite_version_info >= (3, 35), f"SQLite {sqlite3.sqlite_version} is available.", "SQLite is unavailable."))
@@ -36,14 +60,19 @@ def run_doctor(vault_path: str | Path = ".", offline: bool = False, agent: str |
                 {"errors": validation["errors"], "warnings": validation["warnings"]},
             )
         )
-        checks.append(check("git_repo", is_git_repo(root), "Vault is a Git repository.", "Vault is not a Git repository."))
+        default_branch = str(config.get("git", {}).get("default_branch", "main"))
+        checks.append(git_repository_check(root, default_branch))
         checks.append(check("git_hooks", hooks_installed(root), "Git hooks are installed.", "Git hooks are not fully installed.", required=False))
         checks.append(check("denied_paths_excluded", denied_paths_excluded(config), "Denied paths are excluded from indexes.", "Denied paths are not all excluded from indexes."))
+        if config.get("retrieval", {}).get("enable_vector", False):
+            checks.append(feature_check("vector", vector_doctor(root)))
+        if config.get("retrieval", {}).get("enable_graph", False):
+            checks.append(feature_check("graph", check_graph(root)))
         if offline:
             checks.append(check("offline_mode", local_only_config(config), "No remote providers are configured.", "Remote provider configuration was detected."))
 
     if agent:
-        checks.append(agent_check(root, agent))
+        checks.append(agent_check(root, agent, setup_scope=setup_scope, home_path=home))
 
     status = "pass" if all(item["status"] == "pass" for item in checks) else "warn"
     if any(item["status"] == "fail" for item in checks if item["required"]):
@@ -52,6 +81,20 @@ def run_doctor(vault_path: str | Path = ".", offline: bool = False, agent: str |
 
 
 def check(code: str, passed: bool, ok: str, fail: str, details: dict[str, Any] | None = None, required: bool = True) -> dict[str, Any]:
+    """Build a standard doctor check entry.
+
+    Args:
+        code: Stable check code.
+        passed: Whether the check passed.
+        ok: Message when passed.
+        fail: Message when failed.
+        details: Optional structured details.
+        required: Whether failure should make overall status fail.
+
+    Returns:
+        Check dictionary.
+    """
+
     return {
         "code": code,
         "status": "pass" if passed else "fail",
@@ -61,7 +104,36 @@ def check(code: str, passed: bool, ok: str, fail: str, details: dict[str, Any] |
     }
 
 
+def feature_check(code: str, result: dict[str, Any]) -> dict[str, Any]:
+    """Convert a feature doctor result into a standard check.
+
+    Args:
+        code: Feature code.
+        result: Feature check result.
+
+    Returns:
+        Standard doctor check dictionary.
+    """
+
+    status = result.get("status")
+    passed = status in {"ok", "pass"}
+    return check(
+        f"{code}_ready",
+        passed,
+        f"{code} feature is ready.",
+        f"{code} feature needs attention.",
+        result,
+        required=False,
+    )
+
+
 def sqlite_supports_fts5() -> bool:
+    """Return whether the local SQLite build supports FTS5.
+
+    Returns:
+        ``True`` when an FTS5 virtual table can be created.
+    """
+
     try:
         conn = sqlite3.connect(":memory:")
         conn.execute("CREATE VIRTUAL TABLE test_fts USING fts5(content)")
@@ -72,40 +144,141 @@ def sqlite_supports_fts5() -> bool:
 
 
 def hooks_installed(root: Path) -> bool:
-    if not is_git_repo(root):
+    """Return whether validation Git hooks are installed.
+
+    Args:
+        root: Vault root path.
+
+    Returns:
+        ``True`` when both pre-commit and pre-push hooks exist.
+    """
+
+    if not is_git_root(root):
         return False
     return (root / ".git" / "hooks" / "pre-commit").exists() and (root / ".git" / "hooks" / "pre-push").exists()
 
 
+def git_repository_check(root: Path, default_branch: str = "main") -> dict[str, Any]:
+    """Describe the vault's relationship to its containing Git worktree.
+
+    Args:
+        root: Vault root path.
+        default_branch: Branch name to use in remediation guidance.
+
+    Returns:
+        Standard doctor check with relationship details.
+    """
+
+    worktree_root = git_worktree_root(root)
+    remediation = f"Run `git init -b {default_branch}` in the vault directory to create a vault-local repository."
+    if worktree_root is None:
+        return check(
+            "git_repo",
+            False,
+            "",
+            f"Vault is not in a Git worktree. {remediation}",
+            {"relationship": "none", "worktree_root": None, "remediation": remediation},
+        )
+    if worktree_root != root.resolve():
+        return check(
+            "git_repo",
+            False,
+            "",
+            f"Vault is nested in a parent Git worktree. {remediation}",
+            {"relationship": "nested", "worktree_root": str(worktree_root), "remediation": remediation},
+        )
+    return check(
+        "git_repo",
+        True,
+        "Vault is the Git worktree root.",
+        "",
+        {"relationship": "root", "worktree_root": str(worktree_root)},
+    )
+
+
 def denied_paths_excluded(config: dict[str, Any]) -> bool:
+    """Return whether denied paths are also excluded from indexes.
+
+    Args:
+        config: Loaded vault configuration.
+
+    Returns:
+        ``True`` when denied paths are a subset of excluded paths.
+    """
+
     denied = set(config.get("access", {}).get("denied_paths", []))
     excluded = set(config.get("access", {}).get("excluded_from_index", []))
     return denied.issubset(excluded)
 
 
 def local_only_config(config: dict[str, Any]) -> bool:
+    """Return whether the vault has no configured remote providers.
+
+    Args:
+        config: Loaded vault configuration.
+
+    Returns:
+        ``True`` when hosted providers and external embeddings are disabled.
+    """
+
     providers = config.get("providers", {})
     retrieval = config.get("retrieval", {})
     return not providers.get("hosted") and not retrieval.get("external_embeddings", False)
 
 
-def agent_check(root: Path, agent: str) -> dict[str, Any]:
+def agent_check(root: Path, agent: str, setup_scope: str = "project", home_path: Path | None = None) -> dict[str, Any]:
+    """Check for project or user-scoped agent configuration.
+
+    Args:
+        root: Vault root path.
+        agent: Agent name.
+        setup_scope: Setup scope to inspect.
+        home_path: Optional home directory override for user-scoped checks.
+
+    Returns:
+        Standard doctor check dictionary.
+    """
+
     agent = agent.lower()
-    expected = {
-        "claude": ["CLAUDE.md"],
-        "codex": [".codex/config.toml", "AGENTS.md"],
-        "opencode": ["opencode.jsonc", "AGENTS.md"],
-        "pi": [".pi/README.md", ".pi/mcp.json"],
-    }
+    setup_scope = setup_scope.lower()
+    base = home_path or Path.home()
+    if setup_scope == "user":
+        expected = {
+            "claude": [base / ".claude.json", base / ".claude" / "CLAUDE.md", base / ".claude" / "settings.json"],
+            "codex": [base / ".codex" / "config.toml", base / ".codex" / "AGENTS.md"],
+            "opencode": [base / ".config" / "opencode" / "opencode.json"],
+            "pi": [base / ".config" / "mcp" / "mcp.json", base / ".pi" / "README.md"],
+        }
+    else:
+        expected = {
+            "claude": [root / "CLAUDE.md"],
+            "codex": [root / ".codex" / "config.toml", root / "AGENTS.md"],
+            "opencode": [root / "opencode.jsonc", root / "AGENTS.md"],
+            "pi": [root / ".pi" / "README.md", root / ".pi" / "mcp.json"],
+        }
     files = expected.get(agent)
     if not files:
         return check("agent_config", False, "", f"Unknown agent: {agent}", required=False)
-    found = [path for path in files if (root / path).exists()]
+    found = []
+    matching = []
+    root_text = str(root)
+    root_posix = root_text.replace("\\", "/")
+    root_escaped = root_text.replace("\\", "\\\\")
+    for path in files:
+        if path.exists():
+            found.append(str(path))
+            try:
+                text = path.read_text(encoding="utf-8")
+            except UnicodeDecodeError:
+                text = ""
+            if root_text in text or root_posix in text or root_escaped in text:
+                matching.append(str(path))
+    passed = bool(matching) if setup_scope == "user" else bool(found)
     return check(
         "agent_config",
-        bool(found),
-        f"{agent} integration files detected: {', '.join(found)}.",
+        passed,
+        f"{agent} {setup_scope} integration files detected: {', '.join(found)}.",
         f"No {agent} integration files detected.",
-        {"expected": files, "found": found},
+        {"expected": [str(path) for path in files], "found": found, "matching_vault": matching, "setup_scope": setup_scope},
         required=False,
     )

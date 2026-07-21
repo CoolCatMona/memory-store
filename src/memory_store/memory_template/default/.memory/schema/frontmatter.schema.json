@@ -33,7 +33,11 @@
         "candidate"
       ]
     },
-    "scope": { "type": "string", "enum": ["personal", "work", "client", "research"] },
+    "scope": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Vault scope from memory.yaml. Personal, work, client, and research are common profiles, but custom scopes are allowed."
+    },
     "title": { "type": "string" },
     "status": { "type": "string" },
     "created": { "type": "string" },
@@ -44,6 +48,27 @@
       "type": "string",
       "enum": ["public", "private", "internal", "confidential", "restricted"]
     },
-    "sources": { "type": "array", "items": { "type": "string" } }
+    "sources": { "type": "array", "items": { "type": "string" } },
+    "relationships": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["predicate", "target"],
+        "properties": {
+          "relationship_id": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9._:-]{2,127}$" },
+          "predicate": { "type": "string", "pattern": "^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*$" },
+          "target": { "type": "string", "minLength": 1 },
+          "statement": { "type": "string", "minLength": 1, "maxLength": 1000 },
+          "evidence": { "type": "string", "minLength": 1 },
+          "confidence": { "type": "string", "enum": ["low", "medium", "high", "unknown"] },
+          "valid_from": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+          "valid_to": { "type": ["string", "null"], "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+          "recorded_at": { "type": "string", "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+          "status": { "type": "string", "enum": ["active", "superseded", "contradicted", "expired"] },
+          "supersedes": { "type": "string", "pattern": "^[A-Za-z][A-Za-z0-9._:-]{2,127}$" }
+        },
+        "additionalProperties": false
+      }
+    }
   }
 }

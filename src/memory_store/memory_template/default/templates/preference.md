@@ -11,6 +11,7 @@ last_verified: <YYYY-MM-DD>
 confidence: medium
 sensitivity: private
 sources: []
+relationships: []
 review_after: null
 ---
 

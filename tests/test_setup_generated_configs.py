@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from memory_store.setup import agent_files, agents_block, claude_block, pi_readme, render_content
+from memory_store.setup import agent_files, agents_block, claude_block, merge_json, pi_readme, render_content
 
 
 def test_codex_config_preserves_toml_and_sets_local_only(tmp_path: Path) -> None:
@@ -56,6 +56,15 @@ def test_opencode_config_preserves_json_and_emits_complete_command(tmp_path: Pat
     assert server["command"][:2] == ["mem", "mcp"]
     assert server["environment"] == {"MEMORY_LOCAL_ONLY": "1"}
     assert render_content(rendered, config) == rendered
+
+
+def test_json_merge_preserves_exact_text_when_configuration_is_current() -> None:
+    """Avoid reserializing unrelated global settings during setup refresh."""
+
+    existing = '{"label":"Fable 5 - most capable","mcpServers":{"memory":{"command":"mem"}}}'
+    generated = {"mcpServers": {"memory": {"command": "mem"}}}
+
+    assert merge_json(existing, generated) == existing
 
 
 def test_claude_instructions_use_note_proposals_for_normal_writes(tmp_path: Path) -> None:

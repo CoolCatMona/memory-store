@@ -35,6 +35,7 @@ from .graph import (
 from .indexer import check_index, rebuild_index
 from .ingestion import ingest_source
 from .linting import lint_memory
+from .locking import VaultBusyError
 from .mcp_server import serve_http, serve_stdio
 from .obsidian import init_obsidian, obsidian_doctor, obsidian_open_uri, rebuild_obsidian_views
 from .observability import OperationEvent
@@ -77,6 +78,12 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     try:
         result = args.func(args)
+    except VaultBusyError as exc:
+        if args.__dict__.get("json", False):
+            print(json.dumps({"status": "busy", "error": exc.as_dict()}, indent=2))
+        else:
+            print(f"Error: {exc}", file=sys.stderr)
+        return 3
     except Exception as exc:  # noqa: BLE001 - CLI should report actionable failures
         print(f"Error: {exc}", file=sys.stderr)
         return 1
@@ -287,7 +294,17 @@ def build_parser() -> argparse.ArgumentParser:
     ap = sub.add_parser("apply-patch", help="Apply a validated patch.")
     ap.add_argument("patch_id")
     ap.add_argument("--vault", default=".")
-    ap.add_argument("--no-branch", action="store_true")
+    branch_mode = ap.add_mutually_exclusive_group()
+    branch_mode.add_argument(
+        "--branch",
+        action="store_true",
+        help="Create a review branch before applying. Do not use in a worktree shared by several agents.",
+    )
+    branch_mode.add_argument(
+        "--no-branch",
+        action="store_true",
+        help="Apply on the current branch (the default; retained for compatibility).",
+    )
     ap.add_argument(
         "--skip-dirty-check",
         action="store_true",
@@ -907,10 +924,11 @@ def cmd_apply_patch(args: argparse.Namespace) -> dict:
         Patch application result dictionary.
     """
     verbose = int(args.verbose or 0)
+    create_branch = True if args.branch else False if args.no_branch else None
     return apply_patch(
         args.vault,
         args.patch_id,
-        create_branch=not args.no_branch,
+        create_branch=create_branch,
         check_dirty=not args.skip_dirty_check,
         progress=terminal_progress_sink(verbose),
         explain=bool(args.explain or verbose >= 2),

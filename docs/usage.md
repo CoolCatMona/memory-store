@@ -36,6 +36,14 @@ Open a vault folder directly in Obsidian or any Markdown editor when you want to
 
 An existing vault is used directly. Upgrade the CLI and run `mem doctor --vault <vault>`; do not scaffold the vault again. `mem init` now refuses a non-empty destination so it cannot replace customized `memory.yaml`, indexes, registries, or notes.
 
+When reinstalling from a checkout that still has the same package version, force `uv` to rebuild the local package instead of reusing its cached wheel:
+
+```sh
+uv tool install ".[all-local]" --force --reinstall-package memory-store
+```
+
+Open a new agent session after upgrading so stdio MCP clients launch the new server code.
+
 The observability features described below live in the tool. They add no required configuration or frontmatter, and generated indexes remain disposable, so existing vaults need no migration.
 
 ## Configure A Vault
@@ -63,6 +71,17 @@ retrieval:
     backend: json
     default_layer: memory
 ```
+
+Multi-agent coordination works without changing an existing vault. These optional settings control how long a process waits and whether apply may switch the shared worktree branch:
+
+```yaml
+writes:
+  concurrency:
+    lock_timeout_seconds: 300
+    create_branch_on_apply: false
+```
+
+Keep `create_branch_on_apply` false when more than one agent can use the vault. Raise or lower the timeout only when local vector or graph rebuild times justify it.
 
 Run `mem doctor --vault <vault>` after editing configuration. See [Generated indexes](indexes.md#bound-retrieval) for the retrieval limits and [Generated indexes](indexes.md#typed-relationships-and-content-facts) for the graph fact format.
 
@@ -260,6 +279,12 @@ Add `-v` to watch preflight, validation, Git, audit, and retrieval-refresh phase
 
 The command generates required frontmatter, creates a proposed raw evidence page when `--evidence` is supplied, builds a unified diff, and validates the whole proposal immediately. It returns a patch id; `mem apply-patch` remains separate and must run only after explicit user approval. Apply validates again before changing durable files.
 
+Several agents may create proposals at the same time. Approved applies are serialized, and apply registers new evidence in `registry/sources.yml` after the reviewed files pass validation. This avoids making every evidence proposal compete for the same registry diff.
+
+Existing vaults need no migration. Older proposals with an append-only `registry/sources.yml` section are recognized during validation and use the same mechanical registration path.
+
+Each new proposal records the state of its own target files. If another approved patch changes one of those targets first, apply returns `stale_patch_targets`; read the current page and regenerate the stale proposal. Independent target files do not conflict merely because the vault received another commit.
+
 For a content-level graph fact, add a detailed relationship object. The evidence supplied here is attached to the new relationship unless it already names another vault-local raw source:
 
 ```sh
@@ -293,13 +318,15 @@ Source paths in frontmatter should point inside the vault, usually to a file und
 
 Patch proposals should not edit `log.md`; `mem apply-patch` appends the audit entry automatically. Update `index.md` only when the change affects human navigation, such as adding a new important project, area, or hub page. Update `CHANGELOG.md` for vault structure, schema, policy, template, or tooling changes, not for ordinary memory writes.
 
-Scaffolded vaults enforce LF for text, diff, and patch files through `.gitattributes`. Patch files are also normalized to UTF-8 with LF endings when they are proposed or validated. If a patch is valid but unrelated tracked vault files are dirty, the default apply path stops so rollback remains clear. After reviewing the situation, you can apply only the validated patch with:
+Scaffolded vaults enforce LF for text, diff, and patch files through `.gitattributes`. Patch files are also normalized to UTF-8 with LF endings when they are proposed or validated. Generated Obsidian view-pack changes and `.generated/` output do not block apply. If a patch is valid but other durable tracked vault files are dirty, the default apply path stops so rollback remains clear. After reviewing the situation, you can apply only the validated patch with:
 
 ```sh
 mem apply-patch patch_... --vault ~/memory/main-memory --skip-dirty-check
 ```
 
 Git can still reject the patch if the target files conflict.
+
+Apply stays on the current branch by default so one agent cannot switch the worktree underneath another. Use `--branch` only when the caller owns a dedicated Git worktree.
 
 When Memory Store makes a Git commit, it commits only the patch files it owns. Separately staged user changes remain staged.
 

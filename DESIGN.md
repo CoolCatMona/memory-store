@@ -624,6 +624,20 @@ The project cannot guarantee that an LLM will notice every capture-worthy moment
 
 This is the main design choice that trades convenience for trust.
 
+## Concurrency Model
+
+A vault can serve several agent sessions, but canonical writes still have one order. Memory Store accepts concurrent client calls and queues proposal submissions, then serializes the operations that mutate Markdown, Git history, or one generated database.
+
+Coordination uses cross-process file locks under `.generated/locks/`. The locks are disposable local metadata and do not become part of durable memory. Separate lock domains keep unrelated work from blocking more than necessary: proposals, approved writes, catalog access, vectors, graphs, and Obsidian rendering are coordinated independently. A timed-out caller receives a retryable `vault_busy` error with best-effort holder metadata.
+
+Approved apply stays on the current branch by default. A Git branch checkout changes the one shared worktree for every process; branch mode is therefore an explicit option for a dedicated worktree, not the normal review mechanism. This follows Git's distinction between a shared repository and per-worktree `HEAD` and index state described in the [Git worktree documentation](https://git-scm.com/docs/git-worktree.html).
+
+Each new proposal records the hash of every target file at proposal time. An unrelated commit does not invalidate it. If another writer changes the same target first, apply returns `stale_patch_targets` and requires a fresh proposal. The system does not guess how to merge two durable facts that passed separate reviews.
+
+Structured evidence proposals once rewrote `registry/sources.yml` in every diff. That made independent notes conflict on a shared bookkeeping file. New proposals review the raw evidence and wiki changes, while approved apply updates the source registry mechanically under the write lock. Markdown evidence remains the source of truth and the registry remains complete without becoming a proposal bottleneck.
+
+Generated stores follow the same rule. Catalog, vector, and graph readers do not overlap a rebuild of their own layer. This is especially important for Kuzu, whose documented model permits one read-write database object or several read-only objects, but not independent readers alongside a writer; see [Kuzu concurrency](https://kuzudb.github.io/docs/concurrency/). A single localhost Streamable HTTP server can broker many clients in one process, while separate stdio MCP processes use the same cross-process locks. The transport choice follows the [MCP Streamable HTTP specification](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports) but does not change the vault's write semantics.
+
 ## Agent Model
 
 Agents can:

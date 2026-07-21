@@ -12,6 +12,7 @@ from typing import Any
 
 from .config import dump_yaml, load_config, to_posix_path
 from .graph import graph_insights, load_graph
+from .locking import vault_operation_lock
 from .validate import validate_vault
 
 MANIFEST_PATH = ".memory/obsidian/generated-manifest.json"
@@ -36,6 +37,7 @@ def init_obsidian(vault_path: str | Path, force: bool = False, open_after: bool 
     return result
 
 
+@vault_operation_lock("obsidian", "obsidian.rebuild")
 def rebuild_obsidian_views(vault_path: str | Path, force: bool = False) -> dict[str, Any]:
     """Render Obsidian view files and update the generated manifest.
 

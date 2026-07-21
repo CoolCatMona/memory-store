@@ -11,6 +11,7 @@ from typing import Any
 from urllib.parse import unquote
 
 from .config import load_config, to_posix_path
+from .locking import vault_operation_lock
 from .markdown import extract_links, read_markdown, title_from_markdown
 from .observability import EventSink, OperationReporter, should_report_progress
 from .relationships import relationship_records
@@ -103,6 +104,7 @@ CREATE VIRTUAL TABLE relationship_assertions_fts USING fts5(
 LinkLookups = dict[str, dict[str, set[str]]]
 
 
+@vault_operation_lock("catalog", "index.rebuild")
 def rebuild_index(
     vault_path: str | Path,
     *,
@@ -606,6 +608,7 @@ def source_snapshot_errors(
     return errors
 
 
+@vault_operation_lock("catalog", "index.check")
 def check_index(vault_path: str | Path) -> dict[str, Any]:
     """Check whether catalog artifacts cover current indexable files.
 

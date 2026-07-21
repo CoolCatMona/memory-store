@@ -132,6 +132,15 @@ Patch format rules:
 - `mem apply-patch` refreshes the catalog and every enabled vector or graph
   layer. Search and graph query commands repair stale generated layers after
   manual edits; use explicit check and rebuild commands for diagnosis.
+- Several agents may propose changes at once. Memory Store coordinates proposal
+  creation, approved applies, and generated-index rebuilds with vault-local
+  locks. If an operation returns `vault_busy`, wait briefly and retry without
+  deleting lock files or bypassing validation.
+- If apply reports `stale_patch_targets`, another writer changed the same target
+  after review. Read the current page and regenerate that proposal instead of
+  overwriting the newer content.
+- Apply on the current branch when agents share this worktree. Request a patch
+  branch only when the agent has a dedicated worktree.
 - Do not run `mem init` on this existing vault. CLI upgrades and index rebuilds
   do not require re-scaffolding.
 

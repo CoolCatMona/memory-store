@@ -54,6 +54,8 @@ Commit here only when changing Memory Store itself. Commit inside a generated va
 
 Approved writes refresh the catalog and every enabled vector or graph index. Search commands also repair missing or stale generated layers before querying them.
 
+Several agents can use one vault. They may create proposals independently; Memory Store serializes approved Git writes and generated-index rebuilds, rejects only proposals whose own targets became stale, and keeps shared worktrees on their current branch by default. See [Multi-agent access](docs/mcp.md#multiple-agents) for the operating model.
+
 ## More Docs
 
 - [Quickstart](docs/quickstart.md)

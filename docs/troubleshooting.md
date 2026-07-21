@@ -15,6 +15,14 @@ You can also run the CLI directly from the repository without installing it:
 uv run mem validate --vault .
 ```
 
+If `mem` exists but still shows an older command shape after a local update, rebuild the installed package from the checkout:
+
+```sh
+uv tool install ".[all-local]" --force --reinstall-package memory-store
+```
+
+Then start a new terminal or agent session. Existing stdio MCP processes keep running the code they started with.
+
 ## Validation Fails For Missing Sources
 
 Durable active pages need source paths when the vault policy requires sources. Add a valid raw source path or keep the page in `draft` or `candidate` status.
@@ -52,7 +60,7 @@ That is expected. Patch proposals live under `inbox/proposed-patches/<patch-id>/
 
 Unrelated untracked files should not block patch application. Tracked edits inside the vault but outside the patch still block because applying over them would make rollback unclear. Commit, stash, or move those tracked vault edits before applying the patch.
 
-`--no-branch` only skips creating a `memory/<patch-id>` branch. It does not bypass dirty-working-tree checks.
+Current-branch apply is the default. `--no-branch` is retained for compatibility, and `--branch` is an opt-in intended for a dedicated worktree. Neither option bypasses dirty-working-tree checks.
 
 If you have reviewed the dirty files and they are unrelated, use the explicit escape hatch:
 
@@ -61,6 +69,18 @@ mem apply-patch <patch-id> --vault <vault> --skip-dirty-check
 ```
 
 This still validates the patch and lets Git reject real conflicts. It only skips the pre-apply dirty-tree guard.
+
+Generated `.generated/`, Obsidian view-pack, and unrelated untracked files do not count as durable dirt.
+
+## An Operation Reports `vault_busy`
+
+Another agent is applying a patch or rebuilding the same generated layer. Memory Store waits before returning this retryable error, so a timeout usually means a long vector or graph rebuild is still active. Check `.generated/mcp.log` for operation progress, wait, and retry.
+
+Do not delete `.generated/locks/` while MCP or CLI processes are running. If every agent and `mem` process has stopped, stale owner JSON is harmless; the operating-system lock, not the JSON file, controls ownership.
+
+## Apply Reports `stale_patch_targets`
+
+One of the proposal's own files changed after the proposal was created. Read the current target, regenerate the proposal, and review the new diff. This check is independent of the dirty-tree guard and cannot be bypassed with `--skip-dirty-check`.
 
 ## Doctor Reports A Nested Parent Worktree
 

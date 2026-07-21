@@ -18,6 +18,7 @@ from typing import Any, Callable, Protocol
 from .config import load_config, save_config, to_posix_path
 from .env import load_env_file, truthy
 from .indexer import indexable_file_hashes, iter_indexable_markdown, source_snapshot_errors
+from .locking import vault_operation_lock
 from .markdown import read_markdown, title_from_markdown
 from .observability import EventSink, OperationReporter, should_report_progress
 from .relationships import relationship_records
@@ -258,6 +259,7 @@ class AzureOpenAIEmbeddingProvider(OpenAICompatibleEmbeddingProvider):
         return [normalize_vector([float(value) for value in row["embedding"]]) for row in rows]
 
 
+@vault_operation_lock("write", "vector.enable")
 def enable_vector(
     vault_path: str | Path,
     backend: str = DEFAULT_VECTOR_BACKEND,
@@ -322,6 +324,7 @@ def install_vector_model(model: str = DEFAULT_VECTOR_MODEL, output_path: str | P
     return {"status": "ok", "model": model, "path": location, "dimensions": int(dims) if dims else None}
 
 
+@vault_operation_lock("vector", "vector.rebuild")
 def rebuild_vectors(
     vault_path: str | Path,
     *,
@@ -467,6 +470,7 @@ def rebuild_vectors(
     return result
 
 
+@vault_operation_lock("vector", "vector.search")
 def search_vectors(vault_path: str | Path, query: str, limit: int = 10, filters: dict[str, Any] | None = None) -> dict[str, Any]:
     """Search the local vector index.
 
@@ -531,6 +535,7 @@ def search_vectors(vault_path: str | Path, query: str, limit: int = 10, filters:
     return {"status": "ok", "query": query, "results": results, "manifest": manifest, "warnings": []}
 
 
+@vault_operation_lock("vector", "vector.check")
 def check_vectors(vault_path: str | Path) -> dict[str, Any]:
     """Check whether vector artifacts cover current indexable files.
 
@@ -670,6 +675,7 @@ def check_vectors(vault_path: str | Path) -> dict[str, Any]:
     return {"status": "fail" if errors else "pass", "errors": errors}
 
 
+@vault_operation_lock("vector", "vector.doctor")
 def vector_doctor(vault_path: str | Path) -> dict[str, Any]:
     """Report vector configuration and dependency readiness.
 
@@ -712,6 +718,7 @@ def vector_doctor(vault_path: str | Path) -> dict[str, Any]:
     return {"status": status, "checks": checks}
 
 
+@vault_operation_lock("vector", "vector.stats")
 def vector_stats(vault_path: str | Path) -> dict[str, Any]:
     """Return vector index statistics.
 
@@ -733,6 +740,7 @@ def vector_stats(vault_path: str | Path) -> dict[str, Any]:
     return {"status": "ok", "chunks": chunks, "documents": paths, "manifest": read_manifest(root)}
 
 
+@vault_operation_lock("vector", "vector.wipe")
 def wipe_vectors(vault_path: str | Path) -> dict[str, Any]:
     """Delete generated vector artifacts.
 

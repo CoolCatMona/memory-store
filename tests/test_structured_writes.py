@@ -6,7 +6,7 @@ from pathlib import Path
 
 from memory_store.config import dump_yaml, parse_yaml
 from memory_store.mcp_server import MemoryMcpServer
-from memory_store.patches import create_note_patch, list_patches, resolve_patch, unrelated_dirty_paths
+from memory_store.patches import apply_patch, create_note_patch, list_patches, resolve_patch, unrelated_dirty_paths
 from memory_store.scaffold import scaffold_vault
 
 
@@ -28,7 +28,14 @@ def test_structured_note_creates_evidence_and_valid_patch(tmp_path: Path) -> Non
     assert result["validation_status"] == "pass"
     assert "wiki/preferences/preferred-test-runner.md" in result["files_changed"]
     assert any(path.startswith("raw/imports/") for path in result["files_changed"])
-    assert "registry/sources.yml" in result["files_changed"]
+    assert "registry/sources.yml" not in result["files_changed"]
+
+    applied = apply_patch(vault, result["patch_id"], create_branch=False)
+
+    assert applied["status"] == "ok"
+    assert "registry/sources.yml" in applied["files_changed"]
+    registry = parse_yaml((vault / "registry" / "sources.yml").read_text(encoding="utf-8"))
+    assert any(item["path"].startswith("raw/imports/") for item in registry["sources"])
 
 
 def test_structured_note_without_source_defaults_to_draft(tmp_path: Path) -> None:

@@ -16,6 +16,7 @@ from typing import Any
 from .config import MemoryConfigError, dump_yaml, load_config, parse_yaml, to_posix_path
 from .gitops import GitError, apply_diff, commit_paths, is_git_repo, porcelain_entries, run_git
 from .indexer import rebuild_index
+from .locking import create_branch_on_apply, vault_operation_lock
 from .markdown import read_markdown, slugify
 from .observability import EventSink, OperationReporter
 from .relationships import (
@@ -98,6 +99,7 @@ def append_text_lf(path: Path, text: str) -> None:
         handle.write(normalize_patch_text(text))
 
 
+@vault_operation_lock("proposal", "patch.propose")
 def create_patch(
     vault_path: str | Path,
     summary: str,
@@ -136,6 +138,8 @@ def create_patch(
         "summary": summary,
         "sources": sources or [],
         "files_changed": files_changed,
+        "base_commit": current_head(root),
+        "base_files": file_snapshots(root, files_changed),
         "validation_status": "pending",
         "lifecycle_status": "pending",
         "requires_user_approval": True,
@@ -148,6 +152,7 @@ def create_patch(
     return {"status": "ok", "patch_id": patch_id, "path": to_posix_path(patch_dir.relative_to(root))}
 
 
+@vault_operation_lock("proposal", "patch.propose-note")
 def create_note_patch(
     vault_path: str | Path,
     title: str,
@@ -368,6 +373,7 @@ def merge_note_relationships(
     return normalize_relationships(merged)
 
 
+@vault_operation_lock("proposal", "patch.propose-relationship")
 def create_relationship_patch(
     vault_path: str | Path,
     *,
@@ -525,6 +531,7 @@ def create_relationship_patch(
     }
 
 
+@vault_operation_lock("proposal", "patch.propose-relationships")
 def create_relationships_patch(
     vault_path: str | Path,
     *,
@@ -741,6 +748,137 @@ def unique_patch_id(root: Path, base: str) -> str:
     return candidate
 
 
+def current_head(root: Path) -> str | None:
+    """Return the current Git commit for proposal provenance.
+
+    Args:
+        root: Resolved vault root.
+
+    Returns:
+        The current commit hash, or ``None`` outside a Git repository.
+    """
+
+    if not is_git_repo(root):
+        return None
+    result = run_git(root, ["rev-parse", "--verify", "HEAD"], check=False)
+    return result.stdout.strip() if result.returncode == 0 and result.stdout.strip() else None
+
+
+def file_snapshots(root: Path, paths: list[str]) -> dict[str, str | None]:
+    """Hash proposal target files before review.
+
+    Args:
+        root: Resolved vault root.
+        paths: Vault-relative proposal target paths.
+
+    Returns:
+        Mapping of paths to SHA-256 hashes, with ``None`` for new files.
+    """
+
+    snapshots: dict[str, str | None] = {}
+    for rel in sorted(set(paths)):
+        path = root / rel
+        snapshots[rel] = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+    return snapshots
+
+
+def stale_patch_paths(root: Path, patch_data: dict[str, Any], paths: list[str]) -> list[str]:
+    """Return targets that changed since a proposal was created.
+
+    Legacy proposals without ``base_files`` remain supported and rely on the
+    normal patch applicability check.
+
+    Args:
+        root: Resolved vault root.
+        patch_data: Parsed proposal metadata.
+        paths: Effective patch target paths.
+
+    Returns:
+        Sorted vault-relative paths whose current state differs from the
+        proposal snapshot.
+    """
+
+    snapshots = patch_data.get("base_files")
+    if not isinstance(snapshots, dict):
+        return []
+    stale: list[str] = []
+    for rel in sorted(set(paths)):
+        if rel not in snapshots:
+            continue
+        path = root / rel
+        current = hashlib.sha256(path.read_bytes()).hexdigest() if path.is_file() else None
+        expected = snapshots.get(rel)
+        if expected is not None and not isinstance(expected, str):
+            stale.append(rel)
+        elif current != expected:
+            stale.append(rel)
+    return stale
+
+
+def pending_proposal_paths(root: Path, *, exclude_patch_id: str | None = None) -> set[str]:
+    """Return files targeted by pending proposals.
+
+    Args:
+        root: Resolved vault root.
+        exclude_patch_id: Optional proposal id to omit.
+
+    Returns:
+        Set of vault-relative target paths.
+    """
+
+    paths: set[str] = set()
+    proposals = root / "inbox" / "proposed-patches"
+    if not proposals.exists():
+        return paths
+    for patch_dir in proposals.iterdir():
+        if not patch_dir.is_dir() or patch_dir.name == exclude_patch_id:
+            continue
+        metadata_path = patch_dir / "patch.yaml"
+        if not metadata_path.exists():
+            continue
+        data = read_patch_metadata(patch_dir)
+        if patch_lifecycle_status(data) != "pending":
+            continue
+        changed = data.get("files_changed") or []
+        if isinstance(changed, list):
+            paths.update(str(item) for item in changed if isinstance(item, str))
+    return paths
+
+
+def overlapping_pending_patches(root: Path, patch_id: str, paths: list[str]) -> list[str]:
+    """Return pending proposal ids that target any of the same files.
+
+    Args:
+        root: Resolved vault root.
+        patch_id: Proposal being inspected.
+        paths: Effective target paths for that proposal.
+
+    Returns:
+        Sorted overlapping proposal identifiers.
+    """
+
+    targets = set(paths)
+    if not targets:
+        return []
+    overlaps: list[str] = []
+    proposals = root / "inbox" / "proposed-patches"
+    if not proposals.exists():
+        return overlaps
+    for patch_dir in proposals.iterdir():
+        if not patch_dir.is_dir() or patch_dir.name == patch_id:
+            continue
+        metadata_path = patch_dir / "patch.yaml"
+        if not metadata_path.exists():
+            continue
+        data = read_patch_metadata(patch_dir)
+        if patch_lifecycle_status(data) != "pending":
+            continue
+        changed = data.get("files_changed") or []
+        if isinstance(changed, list) and targets.intersection(str(item) for item in changed):
+            overlaps.append(str(data.get("patch_id") or patch_dir.name))
+    return sorted(overlaps)
+
+
 def structured_note_path(root: Path, path: str | None, memory_type: str, title: str) -> str:
     """Return and validate the wiki path for a structured proposal.
 
@@ -873,7 +1011,8 @@ def proposed_evidence_diff(
     stem = f"{date_text}-{slugify(title)}-evidence"
     rel = f"raw/imports/{stem}.md"
     suffix = 2
-    while (root / rel).exists():
+    reserved_paths = pending_proposal_paths(root)
+    while (root / rel).exists() or rel in reserved_paths:
         rel = f"raw/imports/{stem}-{suffix}.md"
         suffix += 1
     evidence_text = normalize_patch_text(evidence).strip()
@@ -894,37 +1033,7 @@ def proposed_evidence_diff(
     rendered = f"---\n{dump_yaml(frontmatter)}---\n\n# Evidence for {title}\n\n{evidence_text}\n"
     evidence_diff = render_unified_diff(rel, [], rendered.splitlines(), new_file=True)
 
-    registry_path = root / "registry" / "sources.yml"
-    registry_data: dict[str, Any] = {"sources": []}
-    if registry_path.exists():
-        parsed = parse_yaml(registry_path.read_text(encoding="utf-8"))
-        if isinstance(parsed, dict):
-            registry_data = parsed
-    entries = [
-        item
-        for item in registry_data.get("sources") or []
-        if not isinstance(item, dict) or (item.get("id") != source_id and item.get("path") != rel)
-    ]
-    entries.append(
-        {
-            "id": source_id,
-            "path": rel,
-            "hash": frontmatter["hash"],
-            "source_type": frontmatter["source_type"],
-            "imported_at": frontmatter["imported_at"],
-            "sensitivity": frontmatter["sensitivity"],
-        }
-    )
-    registry_data["sources"] = entries
-    registry_rendered = dump_yaml(registry_data)
-    registry_before = registry_path.read_text(encoding="utf-8").splitlines() if registry_path.exists() else []
-    registry_diff = render_unified_diff(
-        "registry/sources.yml",
-        registry_before,
-        registry_rendered.splitlines(),
-        new_file=not registry_path.exists(),
-    )
-    return rel, evidence_diff + registry_diff
+    return rel, evidence_diff
 
 
 def structured_note_body(title: str, content: str, memory_type: str) -> str:
@@ -949,6 +1058,7 @@ def structured_note_body(title: str, content: str, memory_type: str) -> str:
     return body.rstrip() + "\n"
 
 
+@vault_operation_lock("proposal", "patch.validate")
 def validate_patch(vault_path: str | Path, patch_id: str, check_apply: bool = True) -> dict[str, Any]:
     """Validate a proposed patch without applying it permanently.
 
@@ -983,13 +1093,21 @@ def validate_patch(vault_path: str | Path, patch_id: str, check_apply: bool = Tr
         write_text_lf(diff_path, diff_text)
     for code in scan_text_for_secrets(diff_text):
         errors.append({"code": "secret_pattern", "path": "changes.diff", "message": f"Potential secret matched pattern: {code}."})
-    prepared = prepare_diff(root, diff_text)
+    prepared, mechanical_registry = prepare_diff_for_apply(root, diff_text)
     if prepared.converted:
         warnings.append(
             {
                 "code": "converted_apply_patch_diff",
                 "path": "changes.diff",
                 "message": "Converted Codex apply_patch-style content to a unified Git diff for validation and apply.",
+            }
+        )
+    if mechanical_registry:
+        warnings.append(
+            {
+                "code": "mechanical_source_registry_update",
+                "path": "registry/sources.yml",
+                "message": "The append-only source registry change will be applied mechanically after the reviewed raw source passes validation.",
             }
         )
     diff_files = prepared.files
@@ -1008,6 +1126,8 @@ def validate_patch(vault_path: str | Path, patch_id: str, check_apply: bool = Tr
             }
         )
     metadata_files = patch_data.get("files_changed") or []
+    if mechanical_registry and isinstance(metadata_files, list):
+        metadata_files = [item for item in metadata_files if item != "registry/sources.yml"]
     files_changed = sorted(set(diff_files) | set(metadata_files))
     if metadata_files and sorted(metadata_files) != diff_files:
         warnings.append(
@@ -1015,6 +1135,15 @@ def validate_patch(vault_path: str | Path, patch_id: str, check_apply: bool = Tr
                 "code": "files_changed_mismatch",
                 "path": "patch.yaml",
                 "message": "patch.yaml files_changed did not match paths derived from changes.diff.",
+            }
+        )
+    overlaps = overlapping_pending_patches(root, patch_id, files_changed)
+    if overlaps:
+        warnings.append(
+            {
+                "code": "overlapping_pending_patches",
+                "path": "patch.yaml",
+                "message": "Other pending proposals target the same files: " + ", ".join(overlaps) + ". Apply or resolve them in order.",
             }
         )
     for rel in files_changed:
@@ -1221,6 +1350,7 @@ def read_patch_metadata(patch_dir: Path) -> dict[str, Any]:
     return data
 
 
+@vault_operation_lock("write", "patch.list")
 def list_patches(vault_path: str | Path, lifecycle_status: str | None = None) -> dict[str, Any]:
     """List patch proposals with validation and lifecycle state.
 
@@ -1267,6 +1397,7 @@ def list_patches(vault_path: str | Path, lifecycle_status: str | None = None) ->
     return {"status": "ok", "patches": patches}
 
 
+@vault_operation_lock("write", "patch.resolve")
 def resolve_patch(
     vault_path: str | Path,
     patch_id: str,
@@ -1341,10 +1472,11 @@ def resolve_patch(
     }
 
 
+@vault_operation_lock("write", "patch.apply")
 def apply_patch(
     vault_path: str | Path,
     patch_id: str,
-    create_branch: bool = True,
+    create_branch: bool | None = None,
     check_dirty: bool = True,
     *,
     progress: EventSink | None = None,
@@ -1356,7 +1488,9 @@ def apply_patch(
     Args:
         vault_path: Path to the memory vault.
         patch_id: Patch directory id.
-        create_branch: Whether to create or reset a memory branch first.
+        create_branch: Whether to create or reset a memory branch first. When
+            omitted, the vault's concurrency setting is used and defaults to
+            applying on the current branch.
         check_dirty: Whether to block on unrelated tracked working tree edits.
         progress: Optional metadata-only progress callback.
         explain: Whether to include the operation timeline in the result.
@@ -1397,6 +1531,7 @@ def apply_patch(
 
     root = Path(vault_path).resolve()
     config = load_config(root)
+    should_create_branch = create_branch_on_apply(config) if create_branch is None else create_branch
     patch_dir = root / "inbox" / "proposed-patches" / patch_id
     if not patch_dir.exists():
         reporter.emit("prepare", "The requested patch proposal was not found.", status="failed", current=1, total=8)
@@ -1428,9 +1563,25 @@ def apply_patch(
             message="Patch application stopped because the proposal is already resolved.",
         )
     diff_text = normalize_patch_text((patch_dir / "changes.diff").read_text(encoding="utf-8")) if (patch_dir / "changes.diff").exists() else ""
-    prepared = prepare_diff(root, diff_text)
+    prepared, _ = prepare_diff_for_apply(root, diff_text)
     files_changed = prepared.files
     reporter.emit("preflight", "Inspected the proposed file changes.", current=1, total=8)
+    stale_paths = stale_patch_paths(root, existing_patch_data, files_changed)
+    if stale_paths:
+        return finish(
+            {
+                "status": "fail",
+                "errors": [
+                    {
+                        "code": "stale_patch_targets",
+                        "path": ", ".join(stale_paths),
+                        "message": "Patch targets changed after this proposal was created. Regenerate the proposal from current memory.",
+                    }
+                ],
+            },
+            success=False,
+            message="Patch application stopped because its target files changed.",
+        )
     if check_dirty and is_git_repo(root):
         unrelated = unrelated_dirty_paths(root, patch_id, files_changed)
         if unrelated:
@@ -1458,10 +1609,12 @@ def apply_patch(
         )
     reporter.emit("proposal-validation", "Validated the patch proposal.", current=3, total=8)
     patch_data = parse_yaml((patch_dir / "patch.yaml").read_text(encoding="utf-8"))
-    if is_git_repo(root) and create_branch:
+    if is_git_repo(root) and should_create_branch:
         branch_name = f"memory/{patch_id}"
         run_git(root, ["checkout", "-B", branch_name])
     reporter.emit("branch", "Prepared the Git branch state.", current=4, total=8)
+    registry_path = root / "registry" / "sources.yml"
+    registry_before = registry_path.read_bytes() if registry_path.exists() else None
     if prepared.text.strip():
         apply_diff(root, prepared.text, check_only=False)
     reporter.emit("apply", "Applied the approved file changes.", current=5, total=8)
@@ -1478,9 +1631,34 @@ def apply_patch(
             message="Patch application rolled back after vault validation failed.",
         )
     reporter.emit("vault-validation", "Validated the changed memory files.", current=6, total=8)
+    try:
+        registry_changed = register_applied_sources(root, files_changed)
+    except (KeyError, MemoryConfigError, OSError, UnicodeError, ValueError) as exc:
+        if prepared.text.strip():
+            try:
+                apply_diff(root, prepared.text, check_only=False, reverse=True)
+            except GitError:
+                pass
+        restore_file_snapshot(registry_path, registry_before)
+        return finish(
+            {
+                "status": "fail",
+                "errors": [
+                    {
+                        "code": "source_registry_update_failed",
+                        "path": "registry/sources.yml",
+                        "message": str(exc),
+                    }
+                ],
+            },
+            success=False,
+            message="Patch application rolled back after source registration failed.",
+        )
+    applied_files = sorted(set(files_changed + (["registry/sources.yml"] if registry_changed else [])))
     patch_data["lifecycle_status"] = "applied"
     patch_data["applied_at"] = datetime.now(timezone.utc).isoformat()
     patch_data["resolution_reason"] = "Applied after explicit user approval."
+    patch_data["files_changed"] = applied_files
     patch_data.pop("superseded_by_patch", None)
     write_text_lf(patch_dir / "patch.yaml", dump_yaml(patch_data))
     write_patch_summary(patch_dir, patch_data)
@@ -1489,7 +1667,7 @@ def apply_patch(
     if is_git_repo(root):
         message = f"memory({config['vault']['scope']}): {patch_data.get('summary', patch_id)}"
         patch_files = patch_metadata_files(root, patch_id)
-        commit_hash = commit_paths(root, sorted(set(files_changed + patch_files)), message)
+        commit_hash = commit_paths(root, sorted(set(applied_files + patch_files)), message)
         log_entry = format_log_entry(patch_id, patch_data, commit_hash)
         append_text_lf(root / "log.md", log_entry)
         log_commit_hash = commit_paths(root, ["log.md"], f"memory({config['vault']['scope']}): log {patch_id}")
@@ -1508,6 +1686,7 @@ def apply_patch(
         {
             "status": "ok",
             "patch_id": patch_id,
+            "files_changed": applied_files,
             "commit": commit_hash,
             "log_commit": log_commit_hash,
             "indexes": index_refresh,
@@ -1517,6 +1696,56 @@ def apply_patch(
         success=True,
         message="Patch application completed.",
     )
+
+
+def register_applied_sources(root: Path, files_changed: list[str]) -> bool:
+    """Register newly applied raw source pages under the write lock.
+
+    Keeping this mechanical update out of proposal diffs prevents independent
+    agents from conflicting on the shared source registry.
+
+    Args:
+        root: Resolved vault root.
+        files_changed: Files included in the approved proposal.
+
+    Returns:
+        ``True`` when ``registry/sources.yml`` changed.
+    """
+
+    from .ingestion import update_sources_registry
+
+    registry_path = root / "registry" / "sources.yml"
+    before = registry_path.read_bytes() if registry_path.exists() else None
+    for rel in sorted(set(files_changed)):
+        if not rel.startswith("raw/") or not rel.endswith(".md"):
+            continue
+        path = root / rel
+        if not path.is_file():
+            continue
+        frontmatter, _ = read_markdown(path)
+        if frontmatter.get("type") != "source":
+            continue
+        source_id = str(frontmatter.get("id") or "").strip()
+        if not source_id:
+            raise ValueError(f"Applied source `{rel}` is missing its id.")
+        update_sources_registry(root, source_id, rel, frontmatter)
+    after = registry_path.read_bytes() if registry_path.exists() else None
+    return before != after
+
+
+def restore_file_snapshot(path: Path, content: bytes | None) -> None:
+    """Restore one file after a failed mechanical apply step.
+
+    Args:
+        path: File to restore.
+        content: Original bytes, or ``None`` if the file did not exist.
+    """
+
+    if content is None:
+        path.unlink(missing_ok=True)
+        return
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(content)
 
 
 def refresh_retrieval_layers(root: Path, config: dict[str, Any] | None = None) -> dict[str, dict[str, Any]]:
@@ -1599,6 +1828,120 @@ def prepare_diff(root: Path, diff_text: str) -> PreparedDiff:
             return PreparedDiff(diff_text, files_from_apply_patch_headers(diff_text), error=str(exc))
         return PreparedDiff(converted, files_from_diff(converted), converted=True)
     return PreparedDiff(diff_text, files_from_diff(diff_text))
+
+
+def prepare_diff_for_apply(root: Path, diff_text: str) -> tuple[PreparedDiff, bool]:
+    """Prepare a diff and rebase legacy append-only source registration.
+
+    Older structured proposals included an append to the shared source
+    registry. Independent proposals then conflicted after the first registry
+    append. When the registry section only registers raw files added by the
+    same proposal, it is safe to perform that equivalent bookkeeping after the
+    reviewed files are applied.
+
+    Args:
+        root: Resolved vault root.
+        diff_text: Stored proposal diff.
+
+    Returns:
+        Effective diff and whether source registration became mechanical.
+    """
+
+    prepared = prepare_diff(root, diff_text)
+    if prepared.error or "registry/sources.yml" not in prepared.files:
+        return prepared, False
+    sections = split_git_diff_sections(prepared.text)
+    raw_targets = {path for path in prepared.files if path.startswith("raw/") and path.endswith(".md")}
+    registry_sections = [section for section in sections if section.startswith("diff --git a/registry/sources.yml b/registry/sources.yml")]
+    if len(registry_sections) != 1 or not append_only_source_registry_section(registry_sections[0], raw_targets):
+        return prepared, False
+    effective_text = "".join(
+        section
+        for section in sections
+        if not section.startswith("diff --git a/registry/sources.yml b/registry/sources.yml")
+    )
+    return (
+        PreparedDiff(
+            text=effective_text,
+            files=files_from_diff(effective_text),
+            converted=prepared.converted,
+            error=prepared.error,
+        ),
+        True,
+    )
+
+
+def split_git_diff_sections(diff_text: str) -> list[str]:
+    """Split unified Git text into complete per-file sections.
+
+    Args:
+        diff_text: Unified Git diff text.
+
+    Returns:
+        Diff sections, including any preamble as the first section.
+    """
+
+    sections: list[list[str]] = []
+    current: list[str] = []
+    for line in diff_text.splitlines(keepends=True):
+        if line.startswith("diff --git ") and current:
+            sections.append(current)
+            current = []
+        current.append(line)
+    if current:
+        sections.append(current)
+    return ["".join(section) for section in sections]
+
+
+def append_only_source_registry_section(section: str, raw_targets: set[str]) -> bool:
+    """Return whether a registry diff only adds entries for proposed sources.
+
+    Args:
+        section: One ``registry/sources.yml`` diff section.
+        raw_targets: Raw Markdown files added by the same proposal.
+
+    Returns:
+        ``True`` when the section can be replaced by mechanical registration.
+    """
+
+    if not raw_targets or "--- a/registry/sources.yml" not in section or "+++ b/registry/sources.yml" not in section:
+        return False
+    added: list[str] = []
+    removed: list[str] = []
+    in_hunk = False
+    for line in section.splitlines():
+        if line.startswith("@@"):
+            in_hunk = True
+            continue
+        if not in_hunk:
+            continue
+        if line.startswith("-"):
+            removed.append(line[1:])
+            continue
+        if line.startswith("+"):
+            added.append(line[1:])
+    if removed and [line.strip() for line in removed if line.strip()] != ["sources: []"]:
+        return False
+    if not added:
+        return False
+    registry_text = "\n".join(added) + "\n"
+    if not registry_text.lstrip().startswith("sources:"):
+        registry_text = "sources:\n" + registry_text
+    try:
+        parsed = parse_yaml(registry_text)
+    except MemoryConfigError:
+        return False
+    entries = parsed.get("sources") if isinstance(parsed, dict) else None
+    if not isinstance(entries, list) or not entries:
+        return False
+    required = {"id", "path", "hash", "source_type", "imported_at", "sensitivity"}
+    return all(
+        isinstance(item, dict)
+        and required <= set(item)
+        and isinstance(item.get("path"), str)
+        and item["path"] in raw_targets
+        for item in entries
+    )
 
 
 def is_apply_patch_format(diff_text: str) -> bool:
@@ -1948,6 +2291,7 @@ def unrelated_dirty_paths(root: Path, patch_id: str, files_changed: list[str] | 
     """
     allowed_prefix = f"inbox/proposed-patches/{patch_id}/"
     patch_paths = set(files_changed or [])
+    disposable_paths = obsidian_generated_paths(root)
     unrelated: list[str] = []
     for status, path in porcelain_entries(root):
         if path.startswith(allowed_prefix):
@@ -1956,10 +2300,37 @@ def unrelated_dirty_paths(root: Path, patch_id: str, files_changed: list[str] | 
             continue
         if path == ".generated" or path.startswith(".generated/"):
             continue
+        if path in disposable_paths or path == ".obsidian" or path.startswith(".obsidian/"):
+            continue
         if status == "??" and path not in patch_paths:
             continue
         unrelated.append(path)
     return unrelated
+
+
+def obsidian_generated_paths(root: Path) -> set[str]:
+    """Return disposable view-pack paths recorded by the Obsidian manifest.
+
+    Args:
+        root: Resolved vault root.
+
+    Returns:
+        Vault-relative paths that can be regenerated from durable memory.
+    """
+
+    manifest_rel = ".memory/obsidian/generated-manifest.json"
+    paths = {manifest_rel, ".memory/obsidian/view-pack.yaml"}
+    manifest_path = root / manifest_rel
+    if not manifest_path.exists():
+        return paths
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError):
+        return paths
+    files = manifest.get("files") if isinstance(manifest, dict) else None
+    if isinstance(files, dict):
+        paths.update(to_posix_path(str(item)).removeprefix("./") for item in files)
+    return paths
 
 
 def patch_metadata_files(root: Path, patch_id: str) -> list[str]:

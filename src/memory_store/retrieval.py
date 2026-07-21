@@ -11,6 +11,7 @@ from typing import Any
 
 from .config import load_config, retrieval_settings, to_posix_path
 from .indexer import check_index, rebuild_index
+from .locking import vault_operation_lock
 from .markdown import read_markdown
 from .observability import EventSink, OperationReporter
 from .security import is_cross_vault_reference, is_denied_path
@@ -52,6 +53,7 @@ def read_page(vault_path: str | Path, page_path: str | Path) -> dict[str, Any]:
     return {"path": rel, "frontmatter": frontmatter, "body": body}
 
 
+@vault_operation_lock("catalog", "search")
 def search(
     vault_path: str | Path,
     query: str,

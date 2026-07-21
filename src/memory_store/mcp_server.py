@@ -33,6 +33,7 @@ from .graph import (
 )
 from .indexer import check_index
 from .linting import lint_memory
+from .locking import VaultBusyError
 from .observability import EventSink, OperationEvent
 from .patches import apply_patch as apply_memory_patch
 from .patches import (
@@ -55,7 +56,8 @@ SERVER_INSTRUCTIONS = (
     "finishing a task, propose memory when the user "
     "asked to remember something, stated a stable preference, changed a durable decision or project fact, corrected "
     "stale memory, provided reusable source material, or created a follow-up that should survive the session. The "
-    "structured proposal tool creates schema-valid frontmatter and diffs automatically."
+    "structured proposal tool creates schema-valid frontmatter and diffs automatically. Concurrent vault operations "
+    "are queued; retry a tool call only when it returns a retryable vault_busy error."
 )
 
 SUPPORTED_PROTOCOL_VERSIONS: tuple[str, ...] = (
@@ -1120,6 +1122,18 @@ class MemoryMcpServer:
             if exc.data is not None:
                 error["data"] = exc.data
             return {"jsonrpc": "2.0", "id": request_id, "error": error}
+        except VaultBusyError as exc:
+            self.logger.info(
+                "mcp.vault_busy",
+                method=method,
+                request_id=safe_request_correlation(request_id),
+                lock=exc.lock_name,
+            )
+            return {
+                "jsonrpc": "2.0",
+                "id": request_id,
+                "error": {"code": -32001, "message": str(exc), "data": exc.as_dict()},
+            }
         except Exception as exc:  # noqa: BLE001
             self.logger.error(
                 "mcp.error",
@@ -1445,10 +1459,16 @@ class MemoryMcpServer:
             expected = f"APPLY {patch_id}"
             if approval != expected:
                 raise ValueError(f"memory_apply_patch requires approval exactly equal to `{expected}`.")
+            create_branch_argument = arguments.get("create_branch")
+            create_branch = (
+                bool(create_branch_argument)
+                if create_branch_argument is not None
+                else (False if bool(arguments.get("no_branch", False)) else None)
+            )
             payload = apply_memory_patch(
                 self.vault_path,
                 patch_id,
-                create_branch=not bool(arguments.get("no_branch", False)),
+                create_branch=create_branch,
                 check_dirty=not bool(arguments.get("skip_dirty_check", False)),
                 progress=progress,
                 explain=bool(arguments.get("explain", False)),
@@ -2156,9 +2176,14 @@ def tool_schema(name: str) -> dict[str, Any]:
                 "type": "string",
                 "description": "Explicit user approval in the exact form APPLY <patch-id>.",
             },
+            "create_branch": {
+                "type": "boolean",
+                "description": "Opt into a review branch. Leave false in a vault shared by several agents.",
+                "default": False,
+            },
             "no_branch": {
                 "type": "boolean",
-                "description": "Apply on the current branch instead of creating a review branch.",
+                "description": "Deprecated compatibility option. Applying on the current branch is now the default.",
                 "default": False,
             },
             "skip_dirty_check": {

@@ -15,6 +15,7 @@ from typing import Any
 from .code_graph import CodeGraphUnavailableError, build_code_graph, code_source_hashes, configured_code_sources
 from .config import load_config, save_config, to_posix_path
 from .indexer import check_index, indexable_file_hashes, rebuild_index, source_snapshot_errors
+from .locking import vault_operation_lock
 from .observability import EventSink, OperationReporter
 from .relationships import PREDICATE_RE, normalize_predicate, relationship_details, relationship_records
 
@@ -130,6 +131,7 @@ def kuzu_database_path(root: Path) -> Path:
     return root / ".generated" / "graph" / "kuzu"
 
 
+@vault_operation_lock("write", "graph.enable")
 def enable_graph(vault_path: str | Path, backend: str = "json") -> dict[str, Any]:
     """Enable graph indexing in ``memory.yaml``.
 
@@ -159,6 +161,8 @@ def enable_graph(vault_path: str | Path, backend: str = "json") -> dict[str, Any
     return {"status": "ok", "enabled": True, "backend": backend}
 
 
+@vault_operation_lock("catalog", "graph.rebuild")
+@vault_operation_lock("graph", "graph.rebuild")
 def rebuild_graph(
     vault_path: str | Path,
     *,
@@ -256,6 +260,7 @@ def rebuild_graph(
     return result
 
 
+@vault_operation_lock("graph", "graph.check")
 def check_graph(vault_path: str | Path) -> dict[str, Any]:
     """Check whether graph artifacts exist and are parseable.
 
@@ -750,6 +755,7 @@ def graph_insights(vault_path: str | Path, limit: int = 20, layer: str | None = 
     }
 
 
+@vault_operation_lock("catalog", "graph.temporal-events")
 def temporal_events(vault_path: str | Path) -> dict[str, Any]:
     """Export dated graph events from catalog frontmatter.
 
@@ -1249,6 +1255,8 @@ def is_traversable_edge(edge: dict[str, Any]) -> bool:
     return edge.get("resolution_status") not in {"ambiguous", "unresolved"}
 
 
+@vault_operation_lock("catalog", "graph.load")
+@vault_operation_lock("graph", "graph.load")
 def load_graph(vault_path: str | Path) -> dict[str, Any]:
     """Load graph JSON, rebuilding it when missing, invalid, or stale.
 
@@ -1293,6 +1301,8 @@ def read_graph_json(path: Path) -> dict[str, Any]:
     return graph
 
 
+@vault_operation_lock("catalog", "graph.query")
+@vault_operation_lock("graph", "graph.query")
 def load_query_graph(vault_path: str | Path) -> dict[str, Any]:
     """Load graph data from the configured query backend.
 
@@ -1379,6 +1389,7 @@ def kuzu_graph_projection(graph: dict[str, Any]) -> dict[str, Any]:
     return {"nodes": nodes, "edges": edges}
 
 
+@vault_operation_lock("graph", "graph.kuzu-query")
 def load_kuzu_graph(vault_path: str | Path) -> dict[str, Any]:
     """Query a generated Kuzu database into the in-memory graph shape.
 

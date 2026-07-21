@@ -10,6 +10,26 @@ Generated MCP configs run `mem` from PATH. Install the CLI first from the `memor
 
 The MCP server is vault-scoped, not project-scoped. In normal use, the agent starts `mem mcp serve` from its own MCP configuration and passes an explicit vault path. The current working directory should not matter.
 
+## Multiple Agents
+
+Several agent sessions can use one vault safely, including separate stdio MCP processes. Memory Store coordinates them with cross-process locks under `.generated/locks/`:
+
+- proposal creation is short and independently queued;
+- approved Markdown and Git writes run one at a time;
+- catalog, vector, graph, and Obsidian rebuilds do not run across active readers of the same generated layer;
+- new proposals record hashes for their target files, so apply rejects a proposal only when one of those targets changed after review;
+- structured evidence proposals do not rewrite the shared source registry. Apply registers the approved raw source as a serialized mechanical step.
+
+Existing vaults need no migration. Older append-only source-registry proposal sections are recognized and applied through the same mechanical step.
+
+The default lock wait is 300 seconds. A timeout returns `vault_busy` with `retryable: true` and best-effort holder metadata. Wait briefly and retry; do not delete lock files. Lock files are coordination metadata, not durable memory.
+
+Applying on the current branch is the default. Do not use `--branch` or MCP `create_branch: true` when several agents share one worktree. Branch switching changes the shared worktree for every process. Use branch mode only with a dedicated Git worktree.
+
+Independent proposals can apply in either order. Two proposals for the same page remain a real content conflict: after the first applies, the second returns `stale_patch_targets` and must be regenerated from the current page. `--skip-dirty-check` does not bypass this stale-target check.
+
+For many long-running clients, one localhost HTTP server is the simplest broker because all clients share one process and model cache. Stdio remains supported and uses the same cross-process locks. The HTTP process must be started and supervised separately; generated agent configs currently use stdio.
+
 ## Manual Server Run
 
 Most users do not run the stdio server by hand. The agent launches it from generated config. If you do run it manually for testing, pass the vault path explicitly:
@@ -206,7 +226,6 @@ Example tool arguments:
 {
   "patch_id": "patch_2026_06_28_example",
   "approval": "APPLY patch_2026_06_28_example",
-  "no_branch": true,
   "skip_dirty_check": false
 }
 ```
@@ -220,6 +239,8 @@ mem apply-patch <patch-id> --vault <vault>
 ```
 
 Both MCP and CLI apply paths require explicit approval. A successful apply refreshes the catalog and every enabled vector and graph layer.
+
+Current-branch apply is the safe default for a shared vault. `no_branch` remains accepted by MCP for older clients. To opt into a review branch in a dedicated worktree, pass `--branch` to the CLI or `"create_branch": true` to MCP.
 
 Use `skip_dirty_check` only after reviewing unrelated dirty tracked files in the vault. The server still validates the patch and Git can still reject target-file conflicts.
 

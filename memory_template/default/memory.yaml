@@ -77,6 +77,11 @@ writes:
   allow_auto_apply_low_risk: false
   block_raw_edits: true
   block_secret_patterns: true
+  concurrency:
+    # Agents may submit proposals together; durable applies queue on one lock.
+    lock_timeout_seconds: 300
+    # Shared worktrees must not switch branches while several agents use them.
+    create_branch_on_apply: false
 git:
   initialize_repo: true
   install_hooks: true

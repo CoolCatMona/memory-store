@@ -41,6 +41,8 @@ Review proposed durable changes before applying them.
 
 Use `mem propose-note` for normal durable writes. It generates and validates the frontmatter, evidence, and diff; `mem apply-patch` remains a separate explicitly approved action.
 
+Several agents may create proposals independently. Approved applies and generated-index rebuilds are coordinated one at a time. If apply says a proposal is stale, review and regenerate that proposal from the current target page.
+
 ## Typed Relationships
 
 Pages can declare directional graph relationships without making the generated graph database canonical:

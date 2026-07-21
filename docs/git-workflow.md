@@ -42,6 +42,14 @@ memory(work): add onboarding rollout decision
 
 Generated indexes under `.generated/` should stay out of Git unless a specific report is intentionally committed.
 
+## Several Agents
+
+One vault may serve several agent sessions, but it still has one canonical Git worktree. Memory Store lets agents queue proposals independently and serializes approved applies. Each commit includes only the approved targets, proposal metadata, source-registry update when needed, and audit log.
+
+Apply stays on the current branch by default. Switching branches in a shared worktree changes what every agent sees, so `mem apply-patch --branch` is only for a dedicated Git worktree. Separate Git worktrees are also required when humans want genuinely parallel branch-based editing.
+
+A proposal records hashes for its target files. A later unrelated vault commit does not invalidate it. A change to the same target does, and the stale proposal must be regenerated from current memory rather than force-applied.
+
 ## Line Endings
 
 Scaffolded vaults include this `.gitattributes` policy:

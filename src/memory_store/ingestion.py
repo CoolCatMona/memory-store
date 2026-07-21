@@ -13,6 +13,7 @@ from typing import Any
 
 from .config import dump_yaml, load_config, parse_yaml, to_posix_path
 from .indexer import sha256_file
+from .locking import vault_operation_lock
 from .markdown import parse_markdown, slugify
 
 SOURCE_FOLDERS = {
@@ -39,6 +40,7 @@ class NormalizedSource:
     extractor: str
 
 
+@vault_operation_lock("write", "source.ingest")
 def ingest_source(
     vault_path: str | Path,
     source_path: str | Path,

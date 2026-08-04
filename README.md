@@ -41,9 +41,9 @@ Commit here only when changing Memory Store itself. Commit inside a generated va
 - `mem validate` checks structure, frontmatter, sources, policy, and safety rules.
 - `mem ingest` imports raw Markdown, text, CSV, transcript, and optional PDF sources.
 - `mem index rebuild` creates local SQLite and backlink indexes.
-- `mem search` returns an evidence bundle.
+- `mem search` returns an evidence bundle. Use `--knowledge-only` for normal durable-page recall.
 - `mem vector ...` enables optional local semantic search.
-- `mem graph ...` enables optional relationship queries, reviewed edge updates, local extraction, and graph exports.
+- `mem graph ...` provides relationship audits, focused views, reviewed edge updates, extraction, and graph exports.
 - `mem evaluate retrieval ...` measures recall, ranking, leakage, and returned context against a labeled suite.
 - `mem obsidian ...` creates optional Obsidian browsing views.
 - `mem propose-note` is the normal structured write path; `mem propose` accepts advanced hand-authored patches.
@@ -65,6 +65,8 @@ Several agents can use one vault. They may create proposals independently; Memor
 - [Usage](docs/usage.md)
 - [Git workflow](docs/git-workflow.md)
 - [Generated indexes](docs/indexes.md)
+- [Graph visualization](docs/graph-visualization.md)
+- [Relationship enrichment](docs/relationship-enrichment.md)
 - [Vault configuration](docs/usage.md#configure-a-vault)
 - [Obsidian views](docs/obsidian.md)
 - [Security](docs/security.md)

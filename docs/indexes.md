@@ -19,7 +19,20 @@ mem graph rebuild --vault <vault>
 mem doctor --vault <vault> --offline
 ```
 
-Skip the vector or graph rebuild when that layer is disabled. Older two-field relationships remain valid and receive deterministic IDs at index time; no frontmatter rewrite is required. Use `mem graph relationships --vault <vault> --missing-details --json` to review possible enrichment work. Add statements, evidence, confidence, and validity only through reviewed relationship proposals; do not bulk-invent qualifiers from existing link names.
+Skip the vector or graph rebuild when that layer is disabled. Older two-field relationships remain valid and receive deterministic IDs at index time.
+
+Existing pages also remain valid without `relationship_review`. No page rewrite is required for tool compatibility.
+
+Before review metadata backfill, create and review the optional schema-only proposal:
+
+```sh
+mem graph relationship-audit --vault <vault> \
+  --propose-schema-upgrade --json
+```
+
+Apply that proposal only after explicit approval. Then use the [relationship enrichment workflow](relationship-enrichment.md) for one-page reviews.
+
+Use `mem graph relationships --vault <vault> --missing-details --json` to find possible assertion enrichment. Do not invent qualifiers from existing link names.
 
 New configuration sections are optional. For example, extraction remains disabled in an older `memory.yaml` until the user runs `mem graph extraction configure`. Rebuilding `.generated/` does not change durable notes, pending proposals, or Git history.
 
@@ -55,6 +68,10 @@ SQLite full-text search is the default because it is local, embedded, fast, and 
 | `semantic`, `vector` | Vector-only retrieval. |
 
 Search results include paths, titles, snippets, frontmatter metadata, warnings, source paths, best-effort `source_snippets`, and bounded `matched_facts` when a relationship assertion contributed to the match. Each matched assertion is labeled `kind: structural` or `kind: fact` so a link without a reviewed statement is not mistaken for an evidence-backed claim.
+
+Use `--knowledge-only` for normal durable-page recall. This filter keeps cited raw excerpts and removes raw pages from top-level results.
+
+The filter is optional. Existing callers keep the complete indexed corpus when they omit it.
 
 Hybrid search uses reciprocal rank fusion rather than adding incompatible FTS and cosine scores. Results include lexical, semantic, fact/entity, and temporal rank metadata so the fused order remains inspectable. Relationship facts that are active today are preferred for an ordinary query. Use `--as-of YYYY-MM-DD` for an explicit historical relationship lookup.
 
@@ -289,6 +306,36 @@ mem graph export --vault <vault> --format graphml
 mem graph export --vault <vault> --format graphiti
 ```
 
+Select a graph layer and role projection when a complete export is too noisy:
+
+```sh
+mem graph export --vault <vault> --format graphml \
+  --layer memory --projection knowledge --active-only
+```
+
+Layers select `memory`, `code`, or `all`. Projections select these node roles:
+
+| Projection | Included roles |
+|---|---|
+| `knowledge` | Durable knowledge pages and generated identity nodes |
+| `provenance` | Knowledge pages and raw evidence |
+| `audit` | Indexed audit nodes and their direct knowledge context |
+| `code` | Attached code nodes |
+| `all` | All graph roles |
+
+The `--active-only` option removes inactive assertion edges from the export. It does not change durable records.
+
+Export keeps its prior default when these options are absent. The default uses all layers, all roles, and includes inactive assertions.
+
+Create a bounded, page-centered Obsidian Canvas when a global export is unnecessary:
+
+```sh
+mem graph canvas wiki/projects/example.md --vault <vault> \
+  --depth 2 --limit 50 --projection knowledge
+```
+
+See [Graph visualization](graph-visualization.md) for projection choices, native Obsidian filters, and overwrite rules.
+
 The graph command creates:
 
 ```text
@@ -319,6 +366,19 @@ relationships:
 The first relationship is a structural link. The second is a content-level fact. It records what the edge means, where the evidence lives, how certain it is, when it was recorded, and when it became valid. `valid_to`, `status`, and `supersedes` preserve changes without deleting history. Validity intervals are half-open: `valid_from` is included and `valid_to` is excluded.
 
 Existing two-field relationships do not need migration. The index projects a deterministic `relationship_id` until an approved update persists one in Markdown.
+
+Page-level `relationship_review` records review coverage. It does not require a minimum relationship count:
+
+```yaml
+relationship_review:
+  status: linked
+  reviewed_at: 2026-08-04
+  reason: Reviewed the page and its direct sources.
+```
+
+Use `linked` after a complete review finds supported relationships. Use `no_supported_relationship` when that review finds none.
+
+Use `pending` with `reviewed_at: null` when work remains. Legacy pages can omit the complete block.
 
 The structured proposal command accepts a simple relationship without hand-writing YAML:
 
@@ -403,6 +463,18 @@ Each generated edge includes `edge_id`, `source`, `predicate`, and `target`. Exp
 ```
 
 The lint report is advisory. It does not merge entities or rewrite memory.
+
+`mem graph relationship-audit` measures page review coverage and relationship quality. It also reports source problems and pending-patch conflicts.
+
+The audit is read-only unless `--propose-schema-upgrade` is supplied. That option creates a schema proposal and never applies it.
+
+Generate a bounded agent prompt for one page:
+
+```sh
+mem graph relationship-audit --vault <vault> --max-pages 1 --prompt
+```
+
+Semantic similarity can help the agent find candidates. It does not supply evidence and cannot justify a durable fact.
 
 The `graphiti` export writes a generated JSON adapter under `.generated/graph/`. It is meant for experimentation with temporal graph memory ideas, not as canonical storage.
 

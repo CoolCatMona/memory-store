@@ -107,6 +107,8 @@ VALID_STATUSES = {
 }
 VALID_CONFIDENCE = {"low", "medium", "high", "unknown"}
 VALID_SENSITIVITY = {"public", "private", "internal", "confidential", "restricted"}
+RELATIONSHIP_REVIEW_STATUSES = {"linked", "no_supported_relationship", "pending"}
+RELATIONSHIP_REVIEW_FIELDS = {"status", "reviewed_at", "reason"}
 
 
 @dataclass
@@ -451,6 +453,73 @@ def check_common_frontmatter(
         report.error("invalid_sensitivity", rel, f"Invalid sensitivity `{sensitivity}`.")
     if config.get("vault", {}).get("scope") == "work" and not sensitivity:
         report.error("missing_sensitivity", rel, "Work pages require a sensitivity label.")
+    check_relationship_review(frontmatter, rel, report)
+
+
+def normalize_relationship_review(value: Any) -> dict[str, Any]:
+    """Return validated relationship-review metadata in a stable field order.
+
+    Args:
+        value: Relationship-review metadata from frontmatter or a structured proposal.
+
+    Returns:
+        Normalized metadata with an optional reason.
+
+    Raises:
+        ValueError: If the metadata has an invalid shape or value.
+    """
+
+    if not isinstance(value, dict):
+        raise ValueError("`relationship_review` must be a mapping.")
+    unexpected = sorted(set(value) - RELATIONSHIP_REVIEW_FIELDS)
+    if unexpected:
+        fields = ", ".join(unexpected)
+        raise ValueError(f"`relationship_review` has unsupported fields: {fields}.")
+    missing = [field for field in ("status", "reviewed_at") if field not in value]
+    if missing:
+        fields = ", ".join(missing)
+        raise ValueError(f"`relationship_review` is missing required fields: {fields}.")
+
+    status = value.get("status")
+    if status not in RELATIONSHIP_REVIEW_STATUSES:
+        choices = ", ".join(sorted(RELATIONSHIP_REVIEW_STATUSES))
+        raise ValueError(f"`relationship_review.status` must be one of: {choices}.")
+
+    reviewed_at = value.get("reviewed_at")
+    if reviewed_at is not None:
+        if not isinstance(reviewed_at, str):
+            raise ValueError("`relationship_review.reviewed_at` must be an ISO date or null.")
+        try:
+            date.fromisoformat(reviewed_at)
+        except ValueError as exc:
+            raise ValueError("`relationship_review.reviewed_at` must be an ISO date or null.") from exc
+    if status != "pending" and reviewed_at is None:
+        raise ValueError("A completed relationship review requires `reviewed_at`.")
+
+    normalized: dict[str, Any] = {"status": status, "reviewed_at": reviewed_at}
+    if "reason" in value:
+        reason = value.get("reason")
+        if not isinstance(reason, str) or not reason.strip():
+            raise ValueError("`relationship_review.reason` must be a non-empty string when supplied.")
+        normalized["reason"] = reason.strip()
+    return normalized
+
+
+def check_relationship_review(frontmatter: dict[str, Any], rel: str, report: ValidationReport) -> None:
+    """Validate optional page-level relationship-review metadata.
+
+    Args:
+        frontmatter: Parsed page frontmatter.
+        rel: Vault-relative page path.
+        report: Report to update.
+    """
+
+    if "relationship_review" not in frontmatter:
+        return
+    try:
+        normalize_relationship_review(frontmatter["relationship_review"])
+    except ValueError as exc:
+        report.error("invalid_relationship_review", rel, str(exc))
 
 
 def check_relationships(

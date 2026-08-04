@@ -101,8 +101,11 @@ Search and read memory from any working directory by passing the vault path:
 
 ```sh
 mem search "project decision" --vault ~/Memory/main-memory --json
+mem search "project decision" --vault ~/Memory/main-memory --knowledge-only --json
 mem read wiki/projects/example.md --vault ~/Memory/main-memory --json
 ```
+
+Use `--knowledge-only` for normal durable-page recall. Omit it when raw sources must appear as direct results.
 
 Create a reviewable note proposal when you want to add a durable note:
 
@@ -211,10 +214,41 @@ mem doctor --vault <vault> --offline
 mem doctor --vault <vault> --agent codex --scope user
 ```
 
-Replace `codex` in the final command for each configured agent. Existing vaults
-do not need a schema migration for older relationships or the multi-agent write
-coordination settings. New configuration fields have backward-compatible
-defaults.
+Replace `codex` in the final command for each configured agent.
+
+Older relationships and pages remain valid. Multi-agent write coordination also uses backward-compatible defaults.
+
+7. Optionally prepare the vault for page-level relationship review metadata:
+
+```sh
+mem graph relationship-audit --vault <vault> \
+  --propose-schema-upgrade --json
+```
+
+This command creates a schema-only proposal. It does not change the schema or any page.
+
+Review and validate the proposal:
+
+```sh
+mem validate-patch <patch-id> --vault <vault>
+```
+
+Apply it only after explicit approval. Then validate the vault again:
+
+```sh
+mem apply-patch <patch-id> --vault <vault>
+mem validate --vault <vault>
+```
+
+The schema proposal is necessary only before new `relationship_review` metadata is added. It does not rewrite existing pages.
+
+Start the controlled page audit after the schema proposal is applied:
+
+```sh
+mem graph relationship-audit --vault <vault> --max-pages 1 --prompt
+```
+
+See [Relationship enrichment](relationship-enrichment.md) before you give this prompt to an agent.
 
 ## Manual Alternative
 

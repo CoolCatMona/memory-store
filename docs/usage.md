@@ -162,6 +162,18 @@ mem search "deployment dependency" --vault ~/memory/main-memory --as-of 2026-07-
 
 Search modes are `auto`, `hybrid`, `exact`, `full-text`, `fulltext`, `fts`, `semantic`, and `vector`. Results include document snippets and best-effort `source_snippets` from cited source files when those sources are available. `memory.yaml` bounds the result count and returned snippet budget; see [Generated indexes](indexes.md#bound-retrieval) before raising those limits.
 
+Use durable wiki pages as top-level results for normal recall:
+
+```sh
+mem search "project decision" --vault <vault> --knowledge-only --json
+```
+
+This option removes raw sources and `log.md` from top-level results. Cited `source_snippets` remain available on wiki results.
+
+The option does not delete or deindex evidence. Omit it when you need direct raw-source results.
+
+Existing search behavior remains the default when the option is absent. MCP callers can set `knowledge_only: true`.
+
 When vector retrieval is enabled, `auto` and `hybrid` combine lexical and semantic rankings with reciprocal rank fusion. Raw FTS and cosine scores are not added together.
 
 Use `-v` to print live phases and elapsed time to stderr while keeping normal or `--json` output on stdout. Use `-vv` to include the collected timeline in the result. `--explain` adds catalog/vector freshness, rebuild reasons, candidate counts, the selected ranking strategy, and a content-free timeline:
@@ -198,6 +210,17 @@ mem graph lint --vault ~/memory/main-memory
 mem graph export --vault ~/memory/main-memory --format graphml
 ```
 
+Limit an export to active durable knowledge relationships:
+
+```sh
+mem graph export --vault <vault> --format graphml \
+  --layer memory --projection knowledge --active-only
+```
+
+The old export default remains unchanged. Omitted selection options include all layers, all roles, and inactive assertions.
+
+See [Graph visualization](graph-visualization.md) for projection definitions and external graph tools.
+
 The built-in `json` backend needs no extra dependency. To use Kuzu as the active local query backend:
 
 ```sh
@@ -233,6 +256,27 @@ mem graph propose-relationship --vault ~/memory/main-memory \
 
 To preserve history when a fact changes, use `--operation supersede`, provide `--effective-date`, and describe the successor assertion. These commands only create validated patches. They do not edit the Markdown or generated graph until the patch is approved and applied.
 
+Audit page-level relationship coverage without changing the vault:
+
+```sh
+mem graph relationship-audit --vault <vault> --json
+mem graph relationship-audit --vault <vault> \
+  --page wiki/projects/example.md --max-pages 1 --prompt
+```
+
+The prompt supports one-page, one-proposal reviews. It forbids automatic apply and does not require an edge.
+
+An existing vault can need a schema-only proposal before review metadata is added:
+
+```sh
+mem graph relationship-audit --vault <vault> \
+  --propose-schema-upgrade --json
+```
+
+Review and explicitly apply that proposal before page backfill. Existing pages remain valid without review metadata.
+
+See [Relationship enrichment](relationship-enrichment.md) for the complete safe workflow.
+
 ### Optional Relationship Extraction
 
 Extraction is disabled by default. For a local Ollama model:
@@ -257,6 +301,15 @@ mem obsidian init --vault ~/memory/main-memory
 mem obsidian doctor --vault ~/memory/main-memory
 mem obsidian open --vault ~/memory/main-memory
 ```
+
+Create a focused typed-relationship Canvas around one page:
+
+```sh
+mem graph canvas wiki/projects/example.md --vault <vault> \
+  --depth 2 --limit 50 --projection knowledge --open
+```
+
+The Canvas includes active relationships by default. Add `--include-inactive` only when historical relationships are necessary.
 
 See [Obsidian views](obsidian.md).
 

@@ -69,6 +69,22 @@
         },
         "additionalProperties": false
       }
+    },
+    "relationship_review": {
+      "type": "object",
+      "required": ["status", "reviewed_at"],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": ["linked", "no_supported_relationship", "pending"]
+        },
+        "reviewed_at": {
+          "type": ["string", "null"],
+          "pattern": "^\\d{4}-\\d{2}-\\d{2}$"
+        },
+        "reason": { "type": "string", "minLength": 1 }
+      },
+      "additionalProperties": false
     }
   }
 }

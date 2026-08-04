@@ -17,6 +17,18 @@ from .observability import EventSink, OperationReporter
 from .security import is_cross_vault_reference, is_denied_path
 from .vectors import check_vectors, search_vectors
 
+KNOWLEDGE_RESULT_TYPES = (
+    "concept",
+    "contradiction",
+    "decision",
+    "person",
+    "preference",
+    "project",
+    "question",
+    "summary",
+    "system",
+)
+
 SEARCH_MODE_CHOICES = ("auto", "hybrid", "exact", "full-text", "fulltext", "fts", "lexical", "semantic", "vector")
 SEARCH_MODE_ALIASES = {"fulltext": "full-text", "fts": "full-text", "lexical": "full-text"}
 

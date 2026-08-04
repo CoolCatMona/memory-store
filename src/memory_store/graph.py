@@ -52,6 +52,8 @@ KUZU_EDGE_STRING_FIELDS = (
 )
 KUZU_EDGE_INT_FIELDS = ("line", "call_count")
 GRAPH_LAYER_CHOICES = {"memory", "code", "all"}
+GRAPH_PROJECTION_CHOICES = {"knowledge", "provenance", "audit", "code", "all"}
+AUDIT_NODE_TYPES = {"audit", "log", "patch", "proposal", "rationale"}
 
 
 class KuzuUnavailableError(RuntimeError):
@@ -462,12 +464,149 @@ def graph_for_layer(graph: dict[str, Any], layer: str) -> dict[str, Any]:
     return {**graph, "nodes": nodes, "edges": edges}
 
 
+def graph_for_projection(
+    graph: dict[str, Any],
+    projection: str = "all",
+    *,
+    active_only: bool = False,
+) -> dict[str, Any]:
+    """Return a role-based graph projection.
+
+    ``knowledge`` contains durable memory and generated identity nodes.
+    ``provenance`` adds source evidence. ``audit`` contains audit nodes and
+    their knowledge context.
+    ``code`` contains only code nodes. ``all`` preserves all nodes.
+
+    Args:
+        graph: Complete or layer-filtered generated graph.
+        projection: Knowledge, provenance, audit, code, or all selector.
+        active_only: Whether to omit non-active relationship assertions.
+
+    Returns:
+        Graph dictionary limited to the requested projection and edge status.
+
+    Raises:
+        ValueError: If the selected projection is unsupported.
+    """
+
+    selected = validate_graph_projection(projection)
+    if selected == "all":
+        nodes = list(graph.get("nodes", []))
+    elif selected == "audit":
+        roles = {str(node["id"]): graph_node_role(node) for node in graph.get("nodes", [])}
+        audit_ids = {node_id for node_id, role in roles.items() if role == "audit"}
+        context_ids: set[str] = set()
+        for edge in graph.get("edges", []):
+            if active_only and not edge_is_active(edge):
+                continue
+            source = str(edge.get("source") or "")
+            target = str(edge.get("target") or "")
+            if source in audit_ids and roles.get(target) == "knowledge":
+                context_ids.add(target)
+            elif target in audit_ids and roles.get(source) == "knowledge":
+                context_ids.add(source)
+        nodes = [node for node in graph.get("nodes", []) if str(node["id"]) in audit_ids | context_ids]
+    else:
+        allowed_roles = {
+            "knowledge": {"knowledge"},
+            "provenance": {"knowledge", "evidence"},
+            "code": {"code"},
+        }[selected]
+        nodes = [node for node in graph.get("nodes", []) if graph_node_role(node) in allowed_roles]
+    node_ids = {str(node["id"]) for node in nodes}
+    edges = [
+        edge
+        for edge in graph.get("edges", [])
+        if edge.get("source") in node_ids
+        and edge.get("target") in node_ids
+        and (not active_only or edge_is_active(edge))
+    ]
+    if selected == "all" and not active_only:
+        return graph
+    return {**graph, "nodes": nodes, "edges": edges}
+
+
+def project_graph(
+    graph: dict[str, Any],
+    *,
+    layer: str = "all",
+    projection: str = "all",
+    active_only: bool = False,
+) -> dict[str, Any]:
+    """Return a graph subview selected by layer, role, and edge status.
+
+    This function operates on an already loaded graph. It reduces returned
+    data and rendering work, but it does not reduce the initial graph load.
+
+    Args:
+        graph: Complete generated graph.
+        layer: Memory, code, or all layer selector.
+        projection: Knowledge, provenance, audit, code, or all selector.
+        active_only: Whether to omit non-active relationship assertions.
+
+    Returns:
+        Filtered graph dictionary.
+
+    Raises:
+        ValueError: If a selector is unsupported.
+    """
+
+    selected_layer = validate_graph_layer(layer)
+    selected_projection = validate_graph_projection(projection)
+    layered = graph_for_layer(graph, selected_layer)
+    return graph_for_projection(layered, selected_projection, active_only=active_only)
+
+
+def validate_graph_layer(layer: str) -> str:
+    """Return a validated graph layer name."""
+
+    selected = str(layer).lower()
+    if selected not in GRAPH_LAYER_CHOICES:
+        choices = ", ".join(sorted(GRAPH_LAYER_CHOICES))
+        raise ValueError(f"Unsupported graph layer: {selected}. Expected {choices}.")
+    return selected
+
+
+def validate_graph_projection(projection: str) -> str:
+    """Return a validated graph projection name."""
+
+    selected = str(projection).lower()
+    if selected not in GRAPH_PROJECTION_CHOICES:
+        choices = ", ".join(sorted(GRAPH_PROJECTION_CHOICES))
+        raise ValueError(f"Unsupported graph projection: {selected}. Expected {choices}.")
+    return selected
+
+
+def graph_node_role(node: dict[str, Any]) -> str:
+    """Return the role used for graph projections."""
+
+    if node_layer(node) == "code":
+        return "code"
+    path = str(node.get("path") or node.get("id") or "").replace("\\", "/").removeprefix("./").casefold()
+    node_type = str(node.get("type") or "").casefold()
+    if path == "log.md" or path.startswith("inbox/proposed-patches/") or node_type in AUDIT_NODE_TYPES:
+        return "audit"
+    if path.startswith("raw/") or node_type == "source":
+        return "evidence"
+    if path == "index.md" or node_type in {"index", "navigation"}:
+        return "navigation"
+    return "knowledge"
+
+
+def edge_is_active(edge: dict[str, Any]) -> bool:
+    """Return whether an edge is active for relationship projections."""
+
+    return str(edge.get("status") or "active").casefold() == "active"
+
+
 def related_nodes(
     vault_path: str | Path,
     node: str,
     depth: int = 1,
     limit: int = 20,
     layer: str | None = None,
+    projection: str | None = None,
+    active_only: bool = False,
 ) -> dict[str, Any]:
     """Return graph neighbors for a node id or path.
 
@@ -477,6 +616,8 @@ def related_nodes(
         depth: Traversal depth.
         limit: Maximum related nodes.
         layer: Optional memory, code, or all graph layer selector.
+        projection: Optional knowledge, provenance, audit, code, or all selector.
+        active_only: Whether to omit non-active relationship assertions.
 
     Returns:
         Related graph node result.
@@ -484,10 +625,19 @@ def related_nodes(
 
     full_graph = load_query_graph(vault_path)
     selected_layer = resolve_graph_layer(vault_path, layer)
+    selected_projection = validate_graph_projection(projection or "all")
     node_id = resolve_node_id(full_graph, node)
-    graph = graph_for_layer(full_graph, selected_layer)
+    graph = project_graph(
+        full_graph,
+        layer=selected_layer,
+        projection=selected_projection,
+        active_only=active_only,
+    )
     if node_id not in {str(item["id"]) for item in graph.get("nodes", [])}:
-        raise ValueError(f"Node `{node}` is outside the {selected_layer} graph layer. Use layer=all or a matching layer.")
+        raise ValueError(
+            f"Node `{node}` is outside the {selected_layer}/{selected_projection} graph selection. "
+            "Use matching layer and projection values."
+        )
     adjacency = build_adjacency(graph)
     seen = {node_id}
     queue: deque[tuple[str, int, list[dict[str, Any]]]] = deque([(node_id, 0, [])])
@@ -518,7 +668,113 @@ def related_nodes(
             queue.append((target, distance + 1, next_edges))
             if len(related) >= limit:
                 break
-    return {"status": "ok", "layer": selected_layer, "node": node_by_id(graph, node_id), "related": related}
+    result = {"status": "ok", "layer": selected_layer, "node": node_by_id(graph, node_id), "related": related}
+    if projection is not None:
+        result["projection"] = selected_projection
+    if active_only:
+        result["active_only"] = True
+    return result
+
+
+def graph_subgraph(
+    vault_path: str | Path,
+    node: str,
+    *,
+    depth: int = 1,
+    limit: int = 50,
+    layer: str | None = None,
+    projection: str | None = None,
+    active_only: bool = False,
+) -> dict[str, Any]:
+    """Return a compact node-centered graph for visualization.
+
+    Node discovery uses undirected breadth-first traversal. Returned edges keep
+    their stored direction. The result includes every traversable edge between
+    the selected nodes, including parallel edges.
+
+    Args:
+        vault_path: Path to a memory vault.
+        node: Center node id or vault-relative path.
+        depth: Maximum neighborhood depth.
+        limit: Maximum node count, including the center node.
+        layer: Optional memory, code, or all graph layer selector.
+        projection: Optional knowledge, provenance, audit, code, or all selector.
+        active_only: Whether to omit non-active relationship assertions.
+
+    Returns:
+        Node-centered graph result with compact node and edge lists.
+
+    Raises:
+        ValueError: If a bound or selector is invalid, or the node is outside
+            the selected graph.
+    """
+
+    if isinstance(depth, bool) or not isinstance(depth, int) or depth < 0:
+        raise ValueError("Graph subgraph depth must be a non-negative integer.")
+    if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 10_000:
+        raise ValueError("Graph subgraph limit must be between 1 and 10000.")
+    full_graph = load_query_graph(vault_path)
+    selected_layer = resolve_graph_layer(vault_path, layer)
+    selected_projection = validate_graph_projection(projection or "all")
+    node_id = resolve_node_id(full_graph, node)
+    graph = project_graph(
+        full_graph,
+        layer=selected_layer,
+        projection=selected_projection,
+        active_only=active_only,
+    )
+    available = {str(item["id"]) for item in graph.get("nodes", [])}
+    if node_id not in available:
+        raise ValueError(
+            f"Node `{node}` is outside the {selected_layer}/{selected_projection} graph selection. "
+            "Use matching layer and projection values."
+        )
+
+    adjacency = build_adjacency(graph)
+    selected_ids = [node_id]
+    seen = {node_id}
+    queue: deque[tuple[str, int]] = deque([(node_id, 0)])
+    while queue and len(selected_ids) < limit:
+        current, distance = queue.popleft()
+        if distance >= depth:
+            continue
+        incident = sorted(
+            adjacency.get(current, []),
+            key=lambda edge: (
+                str(edge.get("target") if edge.get("source") == current else edge.get("source")),
+                str(edge.get("edge_id") or ""),
+            ),
+        )
+        for edge in incident:
+            target = str(edge["target"] if edge["source"] == current else edge["source"])
+            if target in seen:
+                continue
+            seen.add(target)
+            selected_ids.append(target)
+            queue.append((target, distance + 1))
+            if len(selected_ids) >= limit:
+                break
+
+    selected_id_set = set(selected_ids)
+    nodes_by_id = {str(item["id"]): item for item in graph.get("nodes", [])}
+    edges = [
+        edge
+        for edge in graph.get("edges", [])
+        if is_traversable_edge(edge)
+        and edge.get("source") in selected_id_set
+        and edge.get("target") in selected_id_set
+    ]
+    return {
+        "status": "ok",
+        "layer": selected_layer,
+        "projection": selected_projection,
+        "active_only": active_only,
+        "node": nodes_by_id[node_id],
+        "depth": depth,
+        "limit": limit,
+        "nodes": [nodes_by_id[item] for item in selected_ids],
+        "edges": edges,
+    }
 
 
 def search_graph_nodes(
@@ -529,6 +785,8 @@ def search_graph_nodes(
     repository: str | None = None,
     limit: int = 20,
     layer: str | None = None,
+    projection: str | None = None,
+    active_only: bool = False,
 ) -> dict[str, Any]:
     """Search graph entity identifiers and semantic properties.
 
@@ -539,6 +797,8 @@ def search_graph_nodes(
         repository: Optional code repository identifier.
         limit: Maximum number of results.
         layer: Optional graph layer selection.
+        projection: Optional graph role projection.
+        active_only: Whether to omit non-active relationship assertions.
 
     Returns:
         Matching graph nodes in deterministic relevance order.
@@ -551,8 +811,15 @@ def search_graph_nodes(
     if not needle:
         raise ValueError("Graph search query must not be empty.")
     selected_layer = resolve_graph_layer(vault_path, layer)
+    selected_projection = validate_graph_projection(projection or "all")
     matches: list[tuple[int, str, dict[str, Any]]] = []
-    for node in graph_for_layer(load_query_graph(vault_path), selected_layer).get("nodes", []):
+    graph = project_graph(
+        load_query_graph(vault_path),
+        layer=selected_layer,
+        projection=selected_projection,
+        active_only=active_only,
+    )
+    for node in graph.get("nodes", []):
         if node_type and node_type not in {str(node.get("type") or ""), str(node.get("kind") or "")}:
             continue
         if repository and str(node.get("repository") or "") != repository:
@@ -572,12 +839,17 @@ def search_graph_nodes(
             score = 2
         matches.append((score, str(node.get("id") or ""), node))
     matches.sort(key=lambda item: (item[0], item[1]))
-    return {
+    result = {
         "status": "ok",
         "query": query,
         "layer": selected_layer,
         "results": [item[2] for item in matches[: max(1, limit)]],
     }
+    if projection is not None:
+        result["projection"] = selected_projection
+    if active_only:
+        result["active_only"] = True
+    return result
 
 
 def list_relationships(
@@ -671,7 +943,14 @@ def relationship_by_id(
     return {"status": "ok", "relationship": matches[0]}
 
 
-def shortest_path(vault_path: str | Path, source: str, target: str, layer: str | None = None) -> dict[str, Any]:
+def shortest_path(
+    vault_path: str | Path,
+    source: str,
+    target: str,
+    layer: str | None = None,
+    projection: str | None = None,
+    active_only: bool = False,
+) -> dict[str, Any]:
     """Find a shortest unweighted path between two graph nodes.
 
     Args:
@@ -679,6 +958,8 @@ def shortest_path(vault_path: str | Path, source: str, target: str, layer: str |
         source: Source node id or path.
         target: Target node id or path.
         layer: Optional memory, code, or all graph layer selector.
+        projection: Optional graph role projection.
+        active_only: Whether to omit non-active relationship assertions.
 
     Returns:
         Shortest path result.
@@ -686,47 +967,80 @@ def shortest_path(vault_path: str | Path, source: str, target: str, layer: str |
 
     full_graph = load_query_graph(vault_path)
     selected_layer = resolve_graph_layer(vault_path, layer)
+    selected_projection = validate_graph_projection(projection or "all")
     source_id = resolve_node_id(full_graph, source)
     target_id = resolve_node_id(full_graph, target)
-    graph = graph_for_layer(full_graph, selected_layer)
+    graph = project_graph(
+        full_graph,
+        layer=selected_layer,
+        projection=selected_projection,
+        active_only=active_only,
+    )
     layer_node_ids = {str(item["id"]) for item in graph.get("nodes", [])}
     if source_id not in layer_node_ids or target_id not in layer_node_ids:
-        raise ValueError(f"Both nodes must be inside the {selected_layer} graph layer. Use layer=all when crossing layers.")
+        raise ValueError(
+            f"Both nodes must be inside the {selected_layer}/{selected_projection} graph selection. "
+            "Use matching layer and projection values."
+        )
     adjacency = build_adjacency(graph)
     queue: deque[tuple[str, list[str], list[dict[str, Any]]]] = deque([(source_id, [source_id], [])])
     seen = {source_id}
     while queue:
         current, path, edges = queue.popleft()
         if current == target_id:
-            return {
+            result = {
                 "status": "ok",
                 "layer": selected_layer,
                 "path": [node_by_id(graph, item) for item in path],
                 "edges": edges,
             }
+            if projection is not None:
+                result["projection"] = selected_projection
+            if active_only:
+                result["active_only"] = True
+            return result
         for edge in adjacency.get(current, []):
             nxt = edge["target"] if edge["source"] == current else edge["source"]
             if nxt in seen:
                 continue
             seen.add(nxt)
             queue.append((nxt, path + [nxt], edges + [edge]))
-    return {"status": "not_found", "layer": selected_layer, "path": [], "edges": []}
+    result = {"status": "not_found", "layer": selected_layer, "path": [], "edges": []}
+    if projection is not None:
+        result["projection"] = selected_projection
+    if active_only:
+        result["active_only"] = True
+    return result
 
 
-def graph_insights(vault_path: str | Path, limit: int = 20, layer: str | None = None) -> dict[str, Any]:
+def graph_insights(
+    vault_path: str | Path,
+    limit: int = 20,
+    layer: str | None = None,
+    projection: str | None = None,
+    active_only: bool = False,
+) -> dict[str, Any]:
     """Return basic graph health and relationship insights.
 
     Args:
         vault_path: Path to a memory vault.
         limit: Maximum nodes per insight group.
         layer: Optional memory, code, or all graph layer selector.
+        projection: Optional graph role projection.
+        active_only: Whether to omit non-active relationship assertions.
 
     Returns:
         Graph insight payload.
     """
 
     selected_layer = resolve_graph_layer(vault_path, layer)
-    graph = graph_for_layer(load_query_graph(vault_path), selected_layer)
+    selected_projection = validate_graph_projection(projection or "all")
+    graph = project_graph(
+        load_query_graph(vault_path),
+        layer=selected_layer,
+        projection=selected_projection,
+        active_only=active_only,
+    )
     node_ids = {node["id"] for node in graph.get("nodes", [])}
     degree: dict[str, int] = {node_id: 0 for node_id in node_ids}
     incoming: dict[str, int] = {node_id: 0 for node_id in node_ids}
@@ -744,7 +1058,7 @@ def graph_insights(vault_path: str | Path, limit: int = 20, layer: str | None = 
     central = sorted(node_ids, key=lambda item: (-degree[item], item))[:limit]
     orphans = sorted(node_id for node_id, count in degree.items() if count == 0)[:limit]
     sources = sorted((node_id for node_id in node_ids if node_by_id(graph, node_id).get("type") == "source"), key=lambda item: (-incoming[item], item))[:limit]
-    return {
+    result = {
         "status": "ok",
         "layer": selected_layer,
         "nodes": len(node_ids),
@@ -753,6 +1067,11 @@ def graph_insights(vault_path: str | Path, limit: int = 20, layer: str | None = 
         "orphan_nodes": [node_by_id(graph, node_id) for node_id in orphans],
         "highly_cited_sources": [node_with_degrees(graph, node_id, degree, incoming, outgoing) for node_id in sources],
     }
+    if projection is not None:
+        result["projection"] = selected_projection
+    if active_only:
+        result["active_only"] = True
+    return result
 
 
 @vault_operation_lock("catalog", "graph.temporal-events")
@@ -809,7 +1128,14 @@ def temporal_events(vault_path: str | Path) -> dict[str, Any]:
     return {"status": "ok", "events": events, "path": to_posix_path(output)}
 
 
-def graphiti_export(vault_path: str | Path, output_path: str | Path | None = None) -> dict[str, Any]:
+def graphiti_export(
+    vault_path: str | Path,
+    output_path: str | Path | None = None,
+    *,
+    layer: str | None = None,
+    projection: str | None = None,
+    active_only: bool = False,
+) -> dict[str, Any]:
     """Write a Graphiti-style episodes export from generated graph data.
 
     This is an adapter file for downstream experimentation. It is not a live
@@ -818,15 +1144,32 @@ def graphiti_export(vault_path: str | Path, output_path: str | Path | None = Non
     Args:
         vault_path: Path to a memory vault.
         output_path: Optional generated output path.
+        layer: Optional memory, code, or all graph layer selector.
+        projection: Optional knowledge, provenance, audit, code, or all selector.
+        active_only: Whether to omit non-active relationship assertions.
 
     Returns:
         Export result.
     """
 
     root = Path(vault_path).resolve()
-    graph = load_graph(root)
-    events = temporal_events(root)["events"]
-    target = output_target(root, output_path, root / ".generated" / "graph" / "graphiti-episodes.json")
+    selected_layer = validate_graph_layer(layer if layer is not None else "all")
+    selected_projection = validate_graph_projection(projection if projection is not None else "all")
+    graph = project_graph(
+        load_graph(root),
+        layer=selected_layer,
+        projection=selected_projection,
+        active_only=active_only,
+    )
+    node_ids = {str(item["id"]) for item in graph.get("nodes", [])}
+    events = [item for item in temporal_events(root)["events"] if str(item.get("node") or "") in node_ids]
+    filtered = selected_layer != "all" or selected_projection != "all" or active_only
+    default = (
+        projected_export_target(root, "graphiti.json", selected_layer, selected_projection, active_only)
+        if filtered
+        else root / ".generated" / "graph" / "graphiti-episodes.json"
+    )
+    target = output_target(root, output_path, default)
     generated_root = (root / ".generated").resolve()
     try:
         target.resolve().relative_to(generated_root)
@@ -846,35 +1189,108 @@ def graphiti_export(vault_path: str | Path, output_path: str | Path | None = Non
     ]
     payload = {"nodes": graph.get("nodes", []), "edges": graph.get("edges", []), "episodes": episodes}
     target.write_text(json.dumps(payload, indent=2, sort_keys=True), encoding="utf-8")
-    return {"status": "ok", "path": to_posix_path(target), "episodes": len(episodes)}
+    return {
+        "status": "ok",
+        "path": to_posix_path(target),
+        "layer": selected_layer,
+        "projection": selected_projection,
+        "active_only": active_only,
+        "nodes": len(graph.get("nodes", [])),
+        "edges": len(graph.get("edges", [])),
+        "episodes": len(episodes),
+    }
 
 
-def export_graph(vault_path: str | Path, output_format: str = "json", output_path: str | Path | None = None) -> dict[str, Any]:
+def export_graph(
+    vault_path: str | Path,
+    output_format: str = "json",
+    output_path: str | Path | None = None,
+    *,
+    layer: str | None = None,
+    projection: str | None = None,
+    active_only: bool = False,
+) -> dict[str, Any]:
     """Export graph artifacts.
 
     Args:
         vault_path: Path to a memory vault.
         output_format: Export format: ``json``, ``graphml``, or ``kuzu``.
         output_path: Optional output path.
+        layer: Optional memory, code, or all graph layer selector.
+        projection: Optional knowledge, provenance, audit, code, or all selector.
+        active_only: Whether to omit non-active relationship assertions.
 
     Returns:
         Export result dictionary.
     """
 
     root = Path(vault_path).resolve()
-    graph = load_graph(root)
+    selected_layer = validate_graph_layer(layer if layer is not None else "all")
+    selected_projection = validate_graph_projection(projection if projection is not None else "all")
+    graph = project_graph(
+        load_graph(root),
+        layer=selected_layer,
+        projection=selected_projection,
+        active_only=active_only,
+    )
+    filtered = selected_layer != "all" or selected_projection != "all" or active_only
+    export_info = {
+        "layer": selected_layer,
+        "projection": selected_projection,
+        "active_only": active_only,
+        "nodes": len(graph.get("nodes", [])),
+        "edges": len(graph.get("edges", [])),
+    }
     if output_format == "json":
-        target = output_target(root, output_path, root / ".generated" / "indexes" / "graph.json")
+        default = (
+            projected_export_target(root, "json", selected_layer, selected_projection, active_only)
+            if filtered
+            else root / ".generated" / "indexes" / "graph.json"
+        )
+        target = output_target(root, output_path, default)
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(json.dumps(graph, indent=2, sort_keys=True), encoding="utf-8")
-        return {"status": "ok", "path": to_posix_path(target)}
+        return {"status": "ok", "path": to_posix_path(target), **export_info}
     if output_format == "graphml":
-        target = output_target(root, output_path, root / ".generated" / "indexes" / "graph.graphml")
+        default = (
+            projected_export_target(root, "graphml", selected_layer, selected_projection, active_only)
+            if filtered
+            else root / ".generated" / "indexes" / "graph.graphml"
+        )
+        target = output_target(root, output_path, default)
         write_graphml(graph, target)
-        return {"status": "ok", "path": to_posix_path(target)}
+        return {"status": "ok", "path": to_posix_path(target), **export_info}
     if output_format == "kuzu":
-        return export_kuzu(root, graph, output_target(root, output_path, root / ".generated" / "graph" / "kuzu"))
+        default = (
+            projected_export_target(root, "kuzu", selected_layer, selected_projection, active_only)
+            if filtered
+            else root / ".generated" / "graph" / "kuzu"
+        )
+        result = export_kuzu(root, graph, output_target(root, output_path, default))
+        return {**result, **export_info}
     raise ValueError("format must be json, graphml, or kuzu")
+
+
+def projected_export_target(
+    root: Path,
+    output_format: str,
+    layer: str,
+    projection: str,
+    active_only: bool,
+) -> Path:
+    """Return a non-canonical default path for a filtered graph export."""
+
+    parts = ["graph"]
+    if layer != "all":
+        parts.append(layer)
+    if projection != "all":
+        parts.append(projection)
+    if active_only:
+        parts.append("active")
+    stem = "-".join(parts)
+    if output_format == "kuzu":
+        return root / ".generated" / "graph" / f"{stem}-kuzu"
+    return root / ".generated" / "graph" / f"{stem}.{output_format}"
 
 
 def output_target(root: Path, output_path: str | Path | None, default: Path) -> Path:
@@ -895,11 +1311,20 @@ def output_target(root: Path, output_path: str | Path | None, default: Path) -> 
     return path if path.is_absolute() else root / path
 
 
-def to_networkx(vault_path: str | Path) -> Any:
+def to_networkx(
+    vault_path: str | Path,
+    *,
+    layer: str | None = None,
+    projection: str | None = None,
+    active_only: bool = False,
+) -> Any:
     """Convert generated graph JSON to a NetworkX graph.
 
     Args:
         vault_path: Path to a memory vault.
+        layer: Optional memory, code, or all graph layer selector.
+        projection: Optional graph role projection.
+        active_only: Whether to omit non-active relationship assertions.
 
     Returns:
         ``networkx.MultiDiGraph`` containing the generated graph.
@@ -912,7 +1337,12 @@ def to_networkx(vault_path: str | Path) -> Any:
         import networkx as nx
     except ImportError as exc:
         raise RuntimeError("NetworkX is not installed. Install graph extras with `uv tool install .[graph] --force`.") from exc
-    graph = load_graph(vault_path)
+    graph = project_graph(
+        load_graph(vault_path),
+        layer=validate_graph_layer(layer if layer is not None else "all"),
+        projection=validate_graph_projection(projection if projection is not None else "all"),
+        active_only=active_only,
+    )
     nx_graph = nx.MultiDiGraph()
     for node in graph.get("nodes", []):
         node_id = node["id"]

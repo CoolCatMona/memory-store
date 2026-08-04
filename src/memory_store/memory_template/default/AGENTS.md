@@ -34,6 +34,7 @@ and propose reviewed changes. The agent does not own the memory.
 1. At task start, decide whether memory might matter. When in doubt, run a
    quick search.
 2. Search the vault with the configured MCP tools or `mem search`.
+   Use `knowledge_only: true` for normal recall. Omit it for direct evidence research.
 3. Read the most relevant pages with `memory_read` or `mem read`.
 4. Inspect source references when the answer depends on a factual claim.
 5. When graph tools are available, use them to follow citations, related pages,
@@ -119,6 +120,14 @@ Patch format rules:
 - Model-assisted relationship extraction returns candidates only. Review exact
   evidence, unresolved entities, duplicates, and conflicts before creating one
   proposal. Never apply extracted relationships automatically.
+- Treat relationship review as first-class durable metadata. Do not use an edge
+  count as the review result.
+- Record `linked` when evidence supports an edge. Record
+  `no_supported_relationship` when a complete review supports no edge.
+- Audit one subject page at a time. Create at most one proposal for that subject.
+- Pass the audit hash to the structured proposal. Reject a pending overlap.
+- Split only independent durable subjects with separate lifecycle or clear reuse
+  value. Never delete the original page automatically.
 - Use `RELATED_TO` only when no specific predicate is justified. Use a normal
   Markdown page for a multi-party claim, event, or decision that needs a longer
   explanation.
@@ -148,9 +157,11 @@ Useful commands:
 
 ```sh
 mem search "query" --vault <vault> --json
+mem search "query" --vault <vault> --knowledge-only --json
 mem search "query" --vault <vault> --explain --json
 mem read <path> --vault <vault> --json
 mem graph relationships --vault <vault> --json
+mem graph relationship-audit --vault <vault> --max-pages 1 --json
 mem graph propose-relationship --vault <vault> --help
 mem propose-note --vault <vault> --title "..." --type project --content "..."
 mem propose --vault <vault> --summary "..."

@@ -12,6 +12,9 @@ sensitivity: private
 claims: []
 sources: []
 relationships: []
+relationship_review:
+  status: pending
+  reviewed_at: null
 resolution: null
 resolved_at: null
 ---

@@ -19,6 +19,7 @@ from .extraction import (
 )
 from .graph import (
     GRAPH_LAYER_CHOICES,
+    GRAPH_PROJECTION_CHOICES,
     check_graph,
     enable_graph,
     export_graph,
@@ -32,6 +33,7 @@ from .graph import (
     shortest_path,
     temporal_events,
 )
+from .graph_views import create_graph_canvas
 from .indexer import check_index, rebuild_index
 from .ingestion import ingest_source
 from .linting import lint_memory
@@ -50,9 +52,11 @@ from .patches import (
     resolve_patch,
     validate_patch,
 )
+from .relationship_audit import audit_relationship_coverage, render_relationship_audit_prompt
 from .relationships import RELATIONSHIP_CONFIDENCE, RELATIONSHIP_STATUSES
-from .retrieval import SEARCH_MODE_CHOICES, read_page, search
+from .retrieval import KNOWLEDGE_RESULT_TYPES, SEARCH_MODE_CHOICES, read_page, search
 from .scaffold import scaffold_vault
+from .schema_upgrades import propose_relationship_review_schema_upgrade, relationship_review_schema_status
 from .setup import run_setup_wizard, setup_agent, wizard_dry_run
 from .validate import validate_vault
 from .vectors import enable_vector, install_vector_model, rebuild_vectors, search_vectors, vector_doctor, vector_stats, wipe_vectors
@@ -195,6 +199,11 @@ def build_parser() -> argparse.ArgumentParser:
     search_cmd.add_argument("--mode", default="auto", choices=SEARCH_MODE_CHOICES)
     search_cmd.add_argument("--limit", type=int)
     search_cmd.add_argument("--as-of", help="Rank relationship facts as visible on this YYYY-MM-DD date.")
+    search_cmd.add_argument(
+        "--knowledge-only",
+        action="store_true",
+        help="Return durable wiki pages as top-level results. Cited raw excerpts remain available.",
+    )
     search_cmd.add_argument("--explain", action="store_true", help="Include retrieval stages, candidate counts, and index freshness.")
     search_cmd.add_argument("-v", "--verbose", action="count", default=0, help="Show live operation progress. Repeat for the result timeline.")
     search_cmd.add_argument("--json", action="store_true")
@@ -253,6 +262,28 @@ def build_parser() -> argparse.ArgumentParser:
         default=[],
         metavar="JSON",
         help="Add a detailed relationship JSON object with predicate, target, statement, evidence, confidence, or validity dates.",
+    )
+    propose_note.add_argument(
+        "--relationship-review-status",
+        choices=["linked", "no_supported_relationship", "pending"],
+        help="Record the page-level relationship review result.",
+    )
+    propose_note.add_argument(
+        "--relationship-reviewed-at",
+        help="ISO review date. Completed relationship reviews require this value.",
+    )
+    propose_note.add_argument(
+        "--relationship-review-reason",
+        help="Optional short explanation for the relationship review result.",
+    )
+    propose_note.add_argument(
+        "--expected-content-sha256",
+        help="Require the existing page to match this audit hash.",
+    )
+    propose_note.add_argument(
+        "--reject-pending-overlap",
+        action="store_true",
+        help="Stop when another pending proposal targets the page.",
     )
     propose_note.add_argument("--rationale-file")
     propose_note.add_argument("--json", action="store_true")
@@ -339,6 +370,8 @@ def build_parser() -> argparse.ArgumentParser:
     graph_find.add_argument("--repository")
     graph_find.add_argument("--limit", type=int, default=20)
     graph_find.add_argument("--layer", choices=sorted(GRAPH_LAYER_CHOICES), help="Graph layer; defaults to retrieval.graph.default_layer.")
+    graph_find.add_argument("--projection", choices=sorted(GRAPH_PROJECTION_CHOICES))
+    graph_find.add_argument("--active-only", action="store_true")
     graph_find.add_argument("--json", action="store_true")
     graph_find.set_defaults(func=cmd_graph_find)
     graph_relationships = graph_sub.add_parser(
@@ -370,6 +403,30 @@ def build_parser() -> argparse.ArgumentParser:
     graph_relationship.add_argument("--source", help="Source page id or path when an id is ambiguous.")
     graph_relationship.add_argument("--json", action="store_true")
     graph_relationship.set_defaults(func=cmd_graph_relationship)
+    graph_relationship_audit = graph_sub.add_parser(
+        "relationship-audit",
+        help="Audit relationship review coverage without changing durable pages.",
+    )
+    graph_relationship_audit.add_argument("--vault", default=".")
+    graph_relationship_audit.add_argument("--page", help="Select one exact vault-relative wiki page.")
+    graph_relationship_audit.add_argument(
+        "--max-pages",
+        type=int,
+        default=1,
+        help="Maximum prompt work items. The safe default is one.",
+    )
+    graph_relationship_audit.add_argument(
+        "--prompt",
+        action="store_true",
+        help="Render a proposal-only agent prompt for the selected work.",
+    )
+    graph_relationship_audit.add_argument(
+        "--propose-schema-upgrade",
+        action="store_true",
+        help="Create one reviewable schema-only proposal. This option never applies it.",
+    )
+    graph_relationship_audit.add_argument("--json", action="store_true")
+    graph_relationship_audit.set_defaults(func=cmd_graph_relationship_audit)
     graph_propose_relationship = graph_sub.add_parser(
         "propose-relationship",
         help="Propose an add, update, or supersession without applying it.",
@@ -499,6 +556,8 @@ def build_parser() -> argparse.ArgumentParser:
     graph_related.add_argument("--depth", type=int, default=1)
     graph_related.add_argument("--limit", type=int, default=20)
     graph_related.add_argument("--layer", choices=sorted(GRAPH_LAYER_CHOICES), help="Graph layer; defaults to retrieval.graph.default_layer.")
+    graph_related.add_argument("--projection", choices=sorted(GRAPH_PROJECTION_CHOICES))
+    graph_related.add_argument("--active-only", action="store_true")
     graph_related.add_argument("--json", action="store_true")
     graph_related.set_defaults(func=cmd_graph_related)
     graph_path = graph_sub.add_parser("path", help="Find a graph path between two nodes.")
@@ -506,12 +565,16 @@ def build_parser() -> argparse.ArgumentParser:
     graph_path.add_argument("target")
     graph_path.add_argument("--vault", default=".")
     graph_path.add_argument("--layer", choices=sorted(GRAPH_LAYER_CHOICES), help="Graph layer; defaults to retrieval.graph.default_layer.")
+    graph_path.add_argument("--projection", choices=sorted(GRAPH_PROJECTION_CHOICES))
+    graph_path.add_argument("--active-only", action="store_true")
     graph_path.add_argument("--json", action="store_true")
     graph_path.set_defaults(func=cmd_graph_path)
     graph_insights_cmd = graph_sub.add_parser("insights", help="Show graph health and centrality insights.")
     graph_insights_cmd.add_argument("--vault", default=".")
     graph_insights_cmd.add_argument("--limit", type=int, default=20)
     graph_insights_cmd.add_argument("--layer", choices=sorted(GRAPH_LAYER_CHOICES), help="Graph layer; defaults to retrieval.graph.default_layer.")
+    graph_insights_cmd.add_argument("--projection", choices=sorted(GRAPH_PROJECTION_CHOICES))
+    graph_insights_cmd.add_argument("--active-only", action="store_true")
     graph_insights_cmd.add_argument("--json", action="store_true")
     graph_insights_cmd.set_defaults(func=cmd_graph_insights)
     graph_temporal = graph_sub.add_parser("temporal", help="Export dated graph events.")
@@ -526,8 +589,29 @@ def build_parser() -> argparse.ArgumentParser:
     graph_export.add_argument("--vault", default=".")
     graph_export.add_argument("--format", default="json", choices=["json", "graphml", "kuzu", "graphiti"])
     graph_export.add_argument("--output")
+    graph_export.add_argument("--layer", choices=sorted(GRAPH_LAYER_CHOICES))
+    graph_export.add_argument("--projection", choices=sorted(GRAPH_PROJECTION_CHOICES))
+    graph_export.add_argument("--active-only", action="store_true")
     graph_export.add_argument("--json", action="store_true")
     graph_export.set_defaults(func=cmd_graph_export)
+    graph_canvas = graph_sub.add_parser("canvas", help="Create a focused Obsidian Canvas from the generated graph.")
+    graph_canvas.add_argument("node", help="Center node id or vault-relative path.")
+    graph_canvas.add_argument("--vault", default=".")
+    graph_canvas.add_argument("--depth", type=int, default=2)
+    graph_canvas.add_argument("--limit", type=int, default=50)
+    graph_canvas.add_argument("--layer", default="memory", choices=sorted(GRAPH_LAYER_CHOICES))
+    graph_canvas.add_argument("--projection", default="knowledge", choices=sorted(GRAPH_PROJECTION_CHOICES))
+    graph_canvas.add_argument(
+        "--include-inactive",
+        action="store_false",
+        dest="active_only",
+        help="Include superseded, contradicted, and expired relationship assertions.",
+    )
+    graph_canvas.add_argument("--output", help="Output path below the vault canvases/ folder.")
+    graph_canvas.add_argument("--force", action="store_true", help="Replace a different existing Canvas file.")
+    graph_canvas.add_argument("--open", action="store_true", dest="open_after", help="Open the generated Canvas in Obsidian.")
+    graph_canvas.add_argument("--json", action="store_true")
+    graph_canvas.set_defaults(func=cmd_graph_canvas)
 
     evaluate = sub.add_parser("evaluate", help="Evaluate memory retrieval quality.")
     evaluate_sub = evaluate.add_subparsers(dest="evaluate_command", required=True)
@@ -764,6 +848,7 @@ def cmd_search(args: argparse.Namespace) -> dict:
         args.query,
         mode=args.mode,
         limit=args.limit,
+        filters={"type": KNOWLEDGE_RESULT_TYPES} if getattr(args, "knowledge_only", False) else None,
         as_of=getattr(args, "as_of", None),
         explain=bool(args.explain or verbose >= 2),
         progress=terminal_progress_sink(verbose),
@@ -852,6 +937,21 @@ def cmd_propose_note(args: argparse.Namespace) -> dict:
         if not isinstance(relationship, dict):
             raise ValueError("--relationship-json must contain one JSON object.")
         relationships.append(relationship)
+    review_values = (
+        args.relationship_review_status,
+        args.relationship_reviewed_at,
+        args.relationship_review_reason,
+    )
+    relationship_review = None
+    if any(value is not None for value in review_values):
+        if args.relationship_review_status is None:
+            raise ValueError("--relationship-review-status is required with other relationship-review options.")
+        relationship_review = {
+            "status": args.relationship_review_status,
+            "reviewed_at": args.relationship_reviewed_at,
+        }
+        if args.relationship_review_reason is not None:
+            relationship_review["reason"] = args.relationship_review_reason
     return create_note_patch(
         args.vault,
         title=args.title,
@@ -865,6 +965,9 @@ def cmd_propose_note(args: argparse.Namespace) -> dict:
         sensitivity=args.sensitivity,
         owners=args.owner,
         relationships=relationships,
+        relationship_review=relationship_review,
+        expected_content_sha256=args.expected_content_sha256,
+        reject_pending_overlap=args.reject_pending_overlap,
         rationale=rationale,
     )
 
@@ -1018,6 +1121,8 @@ def cmd_graph_find(args: argparse.Namespace) -> dict:
         repository=args.repository,
         limit=args.limit,
         layer=args.layer,
+        projection=args.projection,
+        active_only=args.active_only,
     )
 
 
@@ -1051,6 +1156,86 @@ def cmd_graph_relationship(args: argparse.Namespace) -> dict:
     """
 
     return relationship_by_id(args.vault, args.relationship_id, source=args.source)
+
+
+def cmd_graph_relationship_audit(args: argparse.Namespace) -> dict:
+    """Audit relationship coverage or render one safe agent prompt.
+
+    Args:
+        args: Parsed CLI arguments for ``mem graph relationship-audit``.
+
+    Returns:
+        Audit, prompt, or schema proposal result.
+    """
+
+    if not 1 <= args.max_pages <= 50:
+        raise ValueError("--max-pages must be between 1 and 50.")
+    if args.propose_schema_upgrade:
+        if args.prompt or args.page:
+            raise ValueError("--propose-schema-upgrade cannot be combined with --prompt or --page.")
+        return propose_relationship_review_schema_upgrade(args.vault)
+
+    schema = relationship_review_schema_status(args.vault)
+    report = audit_relationship_coverage(args.vault)
+    report["schema"] = schema
+    if args.prompt:
+        if not schema["supported"]:
+            return {
+                "status": "fail",
+                "schema": schema,
+                "errors": [
+                    {
+                        "code": "relationship_review_schema_required",
+                        "path": schema["path"],
+                        "message": (
+                            "Create and apply the schema-only proposal before relationship-review backfill. "
+                            "Run `mem graph relationship-audit --vault <vault> --propose-schema-upgrade`."
+                        ),
+                    }
+                ],
+            }
+        prompt = render_relationship_audit_prompt(
+            report,
+            max_pages=args.max_pages,
+            page_path=args.page,
+        )
+        prompt = prompt.replace(
+            "<RELATIONSHIP_AUDIT_COMMAND>",
+            "mem graph relationship-audit --vault <vault> --json",
+        ).replace(
+            "`<PROPOSAL_COMMAND>`",
+            "`memory_propose_note`, `memory_propose_patch`, `mem propose-note`, or `mem propose`",
+        )
+        if args.json:
+            return {
+                "status": "ok",
+                "schema": schema,
+                "summary": report["summary"],
+                "agent_prompt": prompt,
+            }
+        print(prompt)
+        return {"status": "ok", "rendered": True}
+
+    if args.page:
+        selected_path = args.page.replace("\\", "/")
+        selected = [item for item in report["pages"] if item["path"] == selected_path]
+        if not selected:
+            raise ValueError(f"The audit does not contain page `{selected_path}`.")
+        return {
+            "status": "ok",
+            "schema": schema,
+            "summary": report["summary"],
+            "page": selected[0],
+        }
+    if args.json:
+        return report
+    return {
+        "status": "ok",
+        "schema": schema,
+        "summary": report["summary"],
+        "predicate_inventory": report["predicate_inventory"],
+        "next_work_items": report["work_items"][: args.max_pages],
+    }
 
 
 def cmd_graph_propose_relationship(args: argparse.Namespace) -> dict:
@@ -1235,7 +1420,15 @@ def cmd_graph_related(args: argparse.Namespace) -> dict:
     Returns:
         Graph related result dictionary.
     """
-    return related_nodes(args.vault, args.node, depth=args.depth, limit=args.limit, layer=args.layer)
+    return related_nodes(
+        args.vault,
+        args.node,
+        depth=args.depth,
+        limit=args.limit,
+        layer=args.layer,
+        projection=args.projection,
+        active_only=args.active_only,
+    )
 
 
 def cmd_graph_path(args: argparse.Namespace) -> dict:
@@ -1247,7 +1440,14 @@ def cmd_graph_path(args: argparse.Namespace) -> dict:
     Returns:
         Graph path result dictionary.
     """
-    return shortest_path(args.vault, args.source, args.target, layer=args.layer)
+    return shortest_path(
+        args.vault,
+        args.source,
+        args.target,
+        layer=args.layer,
+        projection=args.projection,
+        active_only=args.active_only,
+    )
 
 
 def cmd_graph_insights(args: argparse.Namespace) -> dict:
@@ -1259,7 +1459,13 @@ def cmd_graph_insights(args: argparse.Namespace) -> dict:
     Returns:
         Graph insights dictionary.
     """
-    return graph_insights(args.vault, limit=args.limit, layer=args.layer)
+    return graph_insights(
+        args.vault,
+        limit=args.limit,
+        layer=args.layer,
+        projection=args.projection,
+        active_only=args.active_only,
+    )
 
 
 def cmd_graph_temporal(args: argparse.Namespace) -> dict:
@@ -1296,8 +1502,45 @@ def cmd_graph_export(args: argparse.Namespace) -> dict:
         Graph export result dictionary.
     """
     if args.format == "graphiti":
-        return graphiti_export(args.vault, output_path=args.output)
-    return export_graph(args.vault, output_format=args.format, output_path=args.output)
+        return graphiti_export(
+            args.vault,
+            output_path=args.output,
+            layer=args.layer,
+            projection=args.projection,
+            active_only=args.active_only,
+        )
+    return export_graph(
+        args.vault,
+        output_format=args.format,
+        output_path=args.output,
+        layer=args.layer,
+        projection=args.projection,
+        active_only=args.active_only,
+    )
+
+
+def cmd_graph_canvas(args: argparse.Namespace) -> dict:
+    """Create one focused Obsidian Canvas graph.
+
+    Args:
+        args: Parsed CLI arguments for ``mem graph canvas``.
+
+    Returns:
+        Canvas creation result dictionary.
+    """
+
+    return create_graph_canvas(
+        args.vault,
+        args.node,
+        depth=args.depth,
+        limit=args.limit,
+        layer=args.layer,
+        projection=args.projection,
+        active_only=args.active_only,
+        output_path=args.output,
+        force=args.force,
+        open_after=args.open_after,
+    )
 
 
 def cmd_evaluate_retrieval(args: argparse.Namespace) -> dict:

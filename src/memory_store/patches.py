@@ -27,7 +27,7 @@ from .relationships import (
     relationship_records,
 )
 from .security import is_cross_vault_reference, is_denied_path, is_generated_path, scan_text_for_secrets
-from .validate import validate_vault
+from .validate import normalize_relationship_review, validate_vault
 
 
 WIKI_FOLDERS = {
@@ -167,6 +167,9 @@ def create_note_patch(
     owners: list[str] | None = None,
     relationships: list[dict[str, Any]] | None = None,
     rationale: str = "",
+    relationship_review: dict[str, Any] | None = None,
+    expected_content_sha256: str | None = None,
+    reject_pending_overlap: bool = False,
 ) -> dict[str, Any]:
     """Create and validate a structured durable-memory proposal.
 
@@ -189,6 +192,9 @@ def create_note_patch(
         owners: Optional owners for decision pages.
         relationships: Optional typed relationships from this page to other pages.
         rationale: Optional proposal rationale.
+        relationship_review: Optional relationship-review status, date, and reason.
+        expected_content_sha256: Optional audited page hash that must still match.
+        reject_pending_overlap: Whether to stop when another pending proposal targets the page.
 
     Returns:
         Proposal metadata and immediate validation results.
@@ -221,6 +227,21 @@ def create_note_patch(
         if existing_type and existing_type != note_type:
             raise ValueError(f"Existing page `{rel}` has type `{existing_type}`, not `{note_type}`.")
         existing_sources = [str(item) for item in existing_frontmatter.get("sources") or []]
+
+    if expected_content_sha256 is not None:
+        expected_hash = expected_content_sha256.strip().lower()
+        if not re.fullmatch(r"[0-9a-f]{64}", expected_hash):
+            raise ValueError("expected_content_sha256 must contain 64 hexadecimal characters.")
+        if not target.is_file():
+            raise ValueError("expected_content_sha256 requires an existing target page.")
+        current_hash = hashlib.sha256(target.read_bytes()).hexdigest()
+        if current_hash != expected_hash:
+            raise ValueError(f"Audited page `{rel}` changed. Run the relationship audit again.")
+    if reject_pending_overlap:
+        overlaps = overlapping_pending_patches(root, "", [rel])
+        if overlaps:
+            joined = ", ".join(overlaps)
+            raise ValueError(f"Pending proposals already target `{rel}`: {joined}.")
 
     source_paths = normalize_source_paths(root, [*existing_sources, *(sources or [])])
     evidence_diff = ""
@@ -265,6 +286,9 @@ def create_note_patch(
         ]
     relationship_list = merge_note_relationships(rel, existing_relationships, requested_relationships)
     validate_note_relationship_targets(root, relationship_list, config, rel, pending_paths={evidence_rel} if evidence_rel else set())
+    review_metadata = normalize_relationship_review(relationship_review) if relationship_review is not None else None
+    if not target.exists() and review_metadata is None:
+        review_metadata = {"status": "pending", "reviewed_at": None}
 
     now = datetime.now(timezone.utc)
     date_text = now.date().isoformat()
@@ -286,6 +310,8 @@ def create_note_patch(
             "review_after": frontmatter.get("review_after"),
         }
     )
+    if review_metadata is not None:
+        frontmatter["relationship_review"] = review_metadata
     if note_type == "decision":
         frontmatter["owners"] = owner_list or frontmatter.get("owners") or []
         frontmatter["supersedes"] = frontmatter.get("supersedes") or []

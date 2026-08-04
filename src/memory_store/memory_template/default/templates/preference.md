@@ -12,6 +12,9 @@ confidence: medium
 sensitivity: private
 sources: []
 relationships: []
+relationship_review:
+  status: pending
+  reviewed_at: null
 review_after: null
 ---
 

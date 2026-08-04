@@ -737,6 +737,7 @@ How to use it:
 - Read specific pages before relying on them.
 - When graph tools are available, use them to follow citations, related pages, ownership, aliases, supersession, and explicit fact relationships that keyword search may miss. Query the memory layer first; use the code layer only for an attached source-code graph.
 - When retrieval looks stale, incomplete, or unexpectedly ranked, use `memory_search` with `explain: true` or `mem search --explain --json`. Start with the configured result limit and read only the strongest pages before widening the search.
+- Use `knowledge_only: true` or `mem search --knowledge-only` for normal recall. Omit it for direct evidence research.
 - For CLI diagnosis, `-v` streams metadata-only progress to stderr and `-vv` also includes the operation timeline in the result.
 - For stdio MCP integrations, the agent client owns the server process. Do not launch a detached `mem mcp serve`; after upgrading the CLI or MCP configuration, start a new agent session so it launches the updated server.
 - Several agents may use this vault at once. Proposal creation, approved applies, and generated-index rebuilds are coordinated by vault-local locks.
@@ -773,6 +774,11 @@ Vault rules:
 - When a durable content fact connects two pages, use a specific typed `relationships` entry with a short statement and vault-local raw evidence. Include confidence or validity dates when known. Do not infer a durable fact from nearby wording alone.
 - Before adding a relationship, list existing assertions. Update or supersede a matching assertion by its stable `relationship_id`; do not create a parallel replacement.
 - Model-assisted relationship extraction returns candidates only. Review exact evidence, unresolved entities, duplicates, and conflicts before proposing those candidates.
+- Treat relationship review as first-class durable metadata. Do not use an edge count as the review result.
+- Record `linked` only when evidence supports an edge. Record `no_supported_relationship` after a complete review finds no supported edge.
+- Audit one subject page at a time, and create at most one proposal for that subject.
+- Pass the audit hash to the structured proposal, and reject a pending overlap.
+- Split only independent durable subjects with separate lifecycle or clear reuse value. Never delete the original page automatically.
 - Never edit Kuzu, graph exports, vector indexes, or other files under `.generated/` as durable state. Change Markdown through a reviewed proposal, then let apply rebuild enabled indexes.
 - Use `RELATED_TO` only when no specific predicate is justified. Use a normal Markdown page for a multi-party claim, event, or decision that needs a longer explanation.
 - Do not patch `log.md`; `mem apply-patch` appends the audit log automatically.
@@ -794,9 +800,11 @@ Useful commands:
 - `mem doctor --vault "{to_posix_path(root)}"`
 - `mem graph lint --vault "{to_posix_path(root)}"`
 - `mem search "query" --vault "{to_posix_path(root)}" --json`
+- `mem search "query" --vault "{to_posix_path(root)}" --knowledge-only --json`
 - `mem search "query" --vault "{to_posix_path(root)}" --explain --json` when diagnosing retrieval.
 - `mem read <path> --vault "{to_posix_path(root)}" --json`
 - `mem graph relationships --vault "{to_posix_path(root)}" --json`
+- `mem graph relationship-audit --vault "{to_posix_path(root)}" --max-pages 1 --json`
 - `mem graph propose-relationship --vault "{to_posix_path(root)}" --help`
 - `mem graph extract-relationships --vault "{to_posix_path(root)}" --help` when extraction is enabled.
 - `mem propose-note --vault "{to_posix_path(root)}" --title "..." --type project --content "..."`
@@ -832,6 +840,7 @@ For local memory work:
 - Memory vault path: `{to_posix_path(root)}`.
 - Search and read before answering questions that may depend on stored memory.
 - When retrieval looks stale, incomplete, or unexpectedly ranked, use `memory_search` with `explain: true` or `mem search --explain --json`. Start with the configured result limit and read only the strongest pages before widening the search.
+- Use `knowledge_only: true` or `mem search --knowledge-only` for normal recall. Omit it for direct evidence research.
 - For CLI diagnosis, `-v` streams metadata-only progress to stderr and `-vv` also includes the operation timeline in the result.
 - For stdio MCP integrations, the agent client owns the server process. Do not launch a detached `mem mcp serve`; after upgrading the CLI or MCP configuration, start a new agent session so it launches the updated server.
 - Concurrent agents are coordinated by vault-local locks. Retry a `vault_busy` result after a short wait; regenerate a proposal when `stale_patch_targets` shows that its own target changed.
@@ -842,6 +851,9 @@ For local memory work:
 - Use `memory_propose_patch` or `mem propose` only for advanced exact-diff changes.
 - Use a specific typed relationship with a statement and vault-local raw evidence when recording a durable fact between two pages. Do not infer those facts from nearby wording alone.
 - List existing assertions before adding a relationship. Update or supersede by stable id, and treat model-extracted relationships as review candidates rather than facts.
+- Treat relationship review as first-class metadata. Never force an edge to complete a review.
+- Audit one subject page per proposal. Split only independent durable subjects, and never delete the original page automatically.
+- Pass the audit hash to the structured proposal, and reject a pending overlap.
 - Never edit generated graph or vector files directly; reviewed Markdown proposals are the durable write path.
 - Before finishing a task, propose memory when the user asked to remember something, stated a stable preference, changed a durable decision or project fact, corrected stale memory, provided reusable source material, or created a follow-up that should survive the session.
 - Apply patches only after explicit user approval.
@@ -875,6 +887,8 @@ Use:
 - typed relationships with statement and vault-local evidence for durable content facts
 - relationship inspection before additions, with stable-id update or supersession instead of parallel replacements
 - reviewed extraction candidates only; never treat model output as an applied fact
+- one subject page per relationship-review proposal, with no forced edges
+- conservative page splits that preserve the original page until human review
 - `mem validate --vault "{to_posix_path(root)}"`
 - `mem graph lint --vault "{to_posix_path(root)}"`
 

@@ -855,6 +855,14 @@ Older two-field relationships remain valid. Generated indexes project a determin
 
 The graph keeps memory and optional code facts in separate layers. Memory queries are the default because note relationships are usually what a vault user intends to inspect; callers can explicitly choose the code or combined layer when the task needs it. This avoids centrality and neighbor results being dominated by a large attached repository.
 
+Role projections are independent from graph layers. The `knowledge` projection contains durable pages and their generated identity nodes. The `provenance` projection adds raw evidence. The `audit` projection selects indexed audit records. The `code` projection selects code nodes. The `all` projection preserves the complete graph. Existing callers keep the complete view when they omit projection options.
+
+Projection filters run after the generated graph loads. They reduce returned data and rendering work, but they do not reduce initial load cost.
+
+Page-level `relationship_review` metadata records coverage without requiring a minimum edge count. A review can finish as `linked` or `no_supported_relationship`. Legacy pages can omit the field. A read-only audit selects one safe page at a time and blocks pages with pending patch conflicts. Existing vaults add the optional schema property through a separate reviewed proposal.
+
+A focused Canvas is a generated view over a bounded subgraph. It preserves edge direction and predicate labels. It does not create Markdown links or change durable relationship records.
+
 JSON remains the dependency-free built-in query backend. Kuzu is an optional embedded active query backend and export target. Its database, temporal graph events, and Graphiti-style JSON adapters are generated artifacts; Markdown remains canonical.
 
 Code graph facts remain generated because source code is their authority. Tree-sitter supplies deterministic syntax facts. Semantic links between code symbols and durable features or decisions need evidence, confidence, and normal proposal review; co-occurrence alone must not create an `IMPLEMENTS_FEATURE` claim. Compiler-resolved SCIP indexes are a compatible future input for higher-precision references and implementation relationships.

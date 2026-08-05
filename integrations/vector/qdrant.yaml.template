@@ -1,5 +1,0 @@
-vector:
-  enabled: true
-  backend: qdrant
-  transport: localhost
-  external_providers_allowed: false

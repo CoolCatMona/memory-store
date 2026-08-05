@@ -1,4 +1,4 @@
-"""Vault validation rules for structure, frontmatter, links, and safety."""
+"""Vault validation rules for structure, frontmatter, links, paths, and known secrets."""
 
 from __future__ import annotations
 

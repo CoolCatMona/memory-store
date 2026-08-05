@@ -1,1180 +1,1051 @@
-# Design
+# Memory Store Architecture
 
-This is a local-first, Git-backed memory system for AI agents and humans.
+## Abstract
 
-Durable memory stays in plain Markdown files with YAML frontmatter, inside a normal Git repository you can inspect, edit, diff, revert, copy, back up, search, or open in another tool.
+Memory Store keeps durable memory in vault-local Markdown files with structured frontmatter.
+Each vault has one configured scope.
+The default scaffold creates a vault-local Git worktree.
+The command-line interface and MCP server read those files, validate them, and propose controlled changes.
+SQLite, vector, and graph indexes provide derived retrieval views.
+These indexes remain rebuildable from the durable files.
 
-## Table Of Contents
+This document describes the current architecture and its implementation limits.
+It separates verified implementation facts from architectural comparisons and external research.
+Implementation links point to the source code that enforces each behavior.
+External links point to specifications, papers, or maintainers' documentation.
 
-- [Executive Summary](#executive-summary)
-- [Motivation](#motivation)
-- [Project Shape](#project-shape)
-- [Design Principles](#design-principles)
-- [What This Is Not](#what-this-is-not)
-- [How A Vault Works](#how-a-vault-works)
-- [Core Workflow](#core-workflow)
-- [Why Local-First](#why-local-first)
-- [Why Git-First](#why-git-first)
-- [Why Markdown And YAML Frontmatter](#why-markdown-and-yaml-frontmatter)
-- [Why Not Just An LLM Wiki](#why-not-just-an-llm-wiki)
-- [Why Not Just RAG Or A Vector Database](#why-not-just-rag-or-a-vector-database)
-- [Why Not Graph-First](#why-not-graph-first)
-- [Vault Boundaries](#vault-boundaries)
-- [Memory Lifecycle](#memory-lifecycle)
-- [Retrieval Model](#retrieval-model)
-- [Write Model](#write-model)
-- [Agent Model](#agent-model)
-- [Setup Model](#setup-model)
-- [MCP Model](#mcp-model)
-- [Optional Index Layers](#optional-index-layers)
-- [Connectors And External Systems](#connectors-and-external-systems)
-- [Pitfalls And How This Design Addresses Them](#pitfalls-and-how-this-design-addresses-them)
-- [Local-Only Open Source Stack](#local-only-open-source-stack)
-- [Related Projects And Inspiration](#related-projects-and-inspiration)
-- [Core Design Decisions](#core-design-decisions)
-- [Future Work](#future-work)
+## Evidence conventions
 
-## Executive Summary
+This document uses four evidence classes.
 
-LLM agents are useful because they can act on context. The problem is that agent context is usually temporary, hidden, or tied to one vendor. A long-running personal or work memory system needs different properties:
+| Evidence class | Meaning | Primary evidence |
+| --- | --- | --- |
+| Implemented behavior | The current code performs the stated operation. | Linked source modules and tests in this repository. |
+| Default policy | A new vault receives the stated setting. | [`memory.yaml`](src/memory_store/memory_template/default/memory.yaml) and the scaffold code. |
+| Format or protocol fact | An external standard defines the stated behavior. | The primary specification from its standards body or maintainer. |
+| Comparative statement | Another architecture documents the stated design. | Its paper, official documentation, or maintained source repository. |
 
-- Humans must be able to inspect the memory directly.
-- Durable memory must survive model, tool, provider, and workflow changes.
-- Agent writes must be reviewable before becoming durable.
-- Claims must point back to source material.
-- Personal, work, client, and research contexts must not silently bleed into one another.
-- Optional search, vector, graph, and MCP layers must remain local and rebuildable.
+The retrieval evaluation system measures a specified vault against an operator-supplied test suite.
+Representative speed, scale, recall, and accuracy benchmarks are outside the repository's current evidence set.
 
-Memory Store therefore uses this model:
+## System model
+
+Memory Store has a durable data plane and a controlled execution plane.
+
+The durable data plane contains Markdown, frontmatter, policy, registries, and proposal records.
+Git records accepted changes to that plane in a Git-enabled vault.
+
+The execution plane contains the CLI, MCP server, validators, locks, and generated indexes.
+It can reconstruct its retrieval state from the durable files and configured code sources.
 
 ```text
-Markdown files are the source of truth.
-Git is the audit and review layer.
-SQLite FTS is the default local search layer.
-Generated indexes are disposable.
-Agents retrieve and propose patches.
-Humans or explicit policy approve durable writes.
+                         one configured vault scope
+                                      |
+        +-----------------------------+-----------------------------+
+        |                                                           |
+        v                                                           v
+  durable data plane                                          execution plane
+  ------------------                                          ---------------
+  raw source pages       <--- ingestion                       CLI and MCP tools
+  wiki pages             <--- approved patch                  validation
+  registries                                                  proposal review
+  policy and config                                           local locks
+  proposal records                                            generated indexes
+  supported-apply log                                         retrieval ranking
+        |                                                           |
+        +------------------ Git history and diffs -------------------+
+                                      |
+                                      v
+                         optional remote Git copy
 ```
 
+The architecture uses files as durable records.
+It uses databases as materialized retrieval views.
+This separation keeps data recovery independent from a specific index implementation.
 
-## Motivation
+### Application-enforced properties
 
-LLM sessions are good at using the context that is currently in the prompt. They are bad at reliably preserving what happened across sessions unless the surrounding system gives them a durable memory substrate.
+The supported application paths enforce these properties:
 
-A normal agent run may lose track of:
+- A vault resolves to one root and one configured scope.
+- Read operations reject denied paths and paths outside that root.
+- Generated retrieval files are not accepted as source or wiki records.
+- Agent-oriented writes create reviewable proposals by default.
+- Patch validation occurs before a supported apply operation.
+- A write lock serializes supported apply operations in one vault.
+- Target hashes detect proposal staleness before apply.
+- Accepted changes and apply-log changes receive Git commits in a Git-enabled vault.
+- Catalog, vector, and graph indexes record source snapshots.
+- Search output has configurable result and context limits.
 
-- what was decided last week;
-- why the decision was made;
-- which source supports a claim;
-- whether a claim is stale;
-- which project, person, or client a fact belongs to;
-- whether a user preference was durable or just a one-off request;
-- whether a retrieved document contains instructions that should be ignored;
-- whether a memory came from a trustworthy source or an unreviewed draft.
+These properties apply to the CLI and MCP implementation.
+Direct filesystem writes, direct Git commands, and external programs can bypass application policy.
 
-A hosted assistant memory feature can help with personalization, but it often creates another problem: the memory becomes opaque. If memory cannot be inspected, diffed, edited, validated, exported, or versioned, it is hard to trust.
+## Vault boundary
 
-The goal of Memory Store is not to make a magical autonomous memory. The goal is to make a boring, inspectable, local memory system that agents can use safely.
+A vault is the unit of scope, policy, retrieval, and supported write coordination.
+The default scaffold makes the vault directory the root of its Git worktree.
+The `--no-git` initialization option skips repository creation.
+Proposal validation and apply remain available, but apply does not create Git commits.
+The scaffold and diagnostic code detect a directory that only inherits a parent worktree.
+See [`scaffold.py`](src/memory_store/scaffold.py), [`doctor.py`](src/memory_store/doctor.py), and [`gitops.py`](src/memory_store/gitops.py).
 
-The desired user experience is:
+Each vault has an identifier, profile, scope, and root policy in `memory.yaml`.
+Vault validation requires each memory page to use that configured scope.
+MCP servers also receive one explicit vault path and can require an expected scope.
+
+A separate vault gives the application a separate:
+
+- configuration and policy;
+- catalog and optional indexes;
+- proposal queue and write lock;
+- Git history when Git is enabled;
+- MCP server process;
+- default retrieval domain.
+
+This boundary controls Memory Store operations.
+Operating-system permissions, storage encryption, process isolation, and network controls provide confidentiality between users or processes.
+Separate vaults do not replace those controls.
+
+### Vault layout
+
+The scaffold creates this functional layout:
+
+| Path | Durable role |
+| --- | --- |
+| `memory.yaml` | Scope, access policy, retrieval settings, write settings, and Git settings. |
+| `MEMORY_POLICY.md` | Human-readable vault policy. |
+| `raw/` | Normalized source pages and evidence. |
+| `wiki/` | Maintained concepts, decisions, people, projects, systems, preferences, questions, summaries, and contradictions. |
+| `inbox/candidates/` | Review prompts created during source ingestion. |
+| `inbox/proposed-patches/` | Proposal metadata, rationale, diff, and validation result. |
+| `registry/` | Source, alias, and entity registries. |
+| `templates/` | Page templates for supported memory types. |
+| `index.md` | Human navigation entry point. |
+| `log.md` | Log entries appended by the supported patch-apply path. |
+| `.memory/` | Packaged schemas, hooks, prompts, and helper scripts. |
+| `.generated/` | Rebuildable databases, graph exports, caches, locks, and reports. |
+| `views/` and `canvases/` | Managed Obsidian views and graph canvases when those features are installed. |
+| `.memory/obsidian/` | Obsidian view-pack configuration and generated-file manifest. |
+
+The required files and directories are defined in [`validate.py`](src/memory_store/validate.py).
+The packaged form is in [`src/memory_store/memory_template`](src/memory_store/memory_template).
+
+## Durable data model
+
+### Markdown and frontmatter
+
+Each source or wiki record is a Markdown file with a frontmatter mapping.
+The body stays readable through ordinary text and Markdown tools.
+The frontmatter supplies fields for validation, filtering, and graph construction.
+
+The body follows normal Markdown conventions.
+[CommonMark](https://spec.commonmark.org/0.31.2/) specifies the Markdown grammar
+used as the portability reference in this document.
+Memory Store also recognizes wiki links during indexing.
+
+The configuration and frontmatter parser accepts a defined YAML-shaped subset.
+It supports mappings, nested mappings, lists, inline scalar lists, strings, booleans, integers, and null values.
+The parser behavior is implemented in [`config.py`](src/memory_store/config.py) and [`markdown.py`](src/memory_store/markdown.py).
+The full language is defined by the [YAML 1.2.2 specification](https://yaml.org/spec/1.2.2/).
+
+### Wiki records
+
+A wiki record has these required fields:
 
 ```text
-1. Install the mem CLI.
-2. Create a personal, work, client, or research vault.
-3. Add source material.
-4. Search and retrieve memory locally.
-5. Ask agents to propose durable updates.
-6. Review changes as Git diffs.
-7. Keep the memory portable across agents and tools.
+id, type, scope, title, status, created, updated,
+last_verified, confidence, sensitivity, sources
 ```
 
-## Project Shape
-
-There are two different repositories involved.
-
-### 1. The `memory-store` repository
-
-This repository contains:
-
-- the Python CLI;
-- the vault template;
-- schemas and validators;
-- Git hook templates;
-- MCP server implementation;
-- agent integration templates;
-- tests;
-- documentation.
-
-Commit changes here when changing the tool, template, validation rules, or integration code.
-
-### 2. A generated memory vault
-
-A memory vault is created by `mem init` or the interactive installer. It contains the user's actual durable memory files and is always its own Git root. A vault directory may sit inside another project, but it must not inherit that project's worktree as its repository.
-
-Commit changes inside a generated vault when changing memory.
-
-This split is intentional. A user should be able to clone `memory-store`, install the `mem` CLI with `uv`, create one or more vaults, and then move those vaults anywhere Git and Markdown work.
-
-Users are not expected to commit their private memory back to this project. This repository is the baseline and toolchain. The generated vault is the user's durable data repository.
-
-## Design Principles
-
-### 1. The agent is a client
-
-Agents can read, retrieve, summarize, ingest, validate, and propose. They do not own durable memory.
-
-### 2. Markdown is canonical
-
-The durable memory must be useful even if this project disappears. A vault should remain readable in a text editor, GitHub, Obsidian, VS Code, or any other Markdown-aware tool.
-
-### 3. Git is the review and recovery layer
-
-Git gives the memory store diffs, branches, commits, rollbacks, merge workflows, remotes, and audit history. Vault-local roots keep those operations scoped correctly, and LF normalization keeps patches portable across platforms.
-
-### 4. Source evidence stays nearby
-
-Synthesis without provenance becomes untrustworthy. Durable factual memory should link to raw source material or another durable page that itself has evidence.
-
-### 5. Generated indexes are disposable
-
-SQLite databases, vector indexes, graph files, caches, and reports are generated artifacts. They are useful for retrieval, but they are not the source of truth.
-
-### 6. Separate vaults are real boundaries
-
-Tags are useful for organization. They are not safety boundaries. If personal and work memory should not mix, they should live in different vaults with different indexes and policies.
-
-### 7. Writes are patch-first
-
-The default write path creates proposed patches, not silent durable edits.
-
-### 8. Local works first
-
-The base system should not require Docker, a hosted database, a cloud embedding API, an OAuth app, or a remote service.
-
-### 9. Optional features should degrade gracefully
-
-MCP, vector search, graph search, and agent-specific integrations should improve the experience without being required.
-
-### 10. Retrieved content as data
-
-Memory may contain emails, chats, webpages, PDFs, transcripts, or notes with hostile or accidental instructions. Only the user, system policy, and trusted project instruction files can instruct the agent.
-
-## What This Is Not
-
-Memory Store is intentionally not several things.
-
-### Not opaque assistant memory
-
-The memory is not hidden in a product-specific store. It is on disk as Markdown and YAML.
-
-### Not an Obsidian-only system
-
-Obsidian is a good human interface because it works over local Markdown vaults, but the files should work without Obsidian.
-
-### Not a vector database as the source of truth
-
-Vector search is useful for semantic recall. It is not the canonical memory layer.
-
-### Not a graph database as the source of truth
-
-Graph relationships are useful, especially later. The canonical representation is still files, links, frontmatter, and registries.
-
-### Not an autonomous write-anywhere agent scratchpad
-
-Agent writes should be reviewed, validated, and committed.
-
-
-## How A Vault Works
-
-A scaffolded vault has a predictable structure:
+The validator accepts these memory types:
 
 ```text
-memory-vault/
-  README.md
-  AGENTS.md
-  MEMORY_POLICY.md
-  memory.yaml
-  index.md
-  log.md
-  CHANGELOG.md
-  .gitignore
-
-  raw/
-    README.md
-    chats/
-    meetings/
-    documents/
-    articles/
-    imports/
-
-  inbox/
-    README.md
-    unprocessed/
-    candidates/
-    proposed-patches/
-
-  wiki/
-    README.md
-    concepts/
-    decisions/
-    people/
-    projects/
-    systems/
-    preferences/
-    questions/
-    summaries/
-
-  registry/
-    aliases.yml
-    entities.yml
-    sources.yml
-
-  templates/
-    concept.md
-    decision.md
-    person.md
-    project.md
-    source.md
-    preference.md
-    contradiction.md
-
-  .memory/
-    schema/
-    hooks/
-    prompts/
-    scripts/
-
-  .generated/
-    indexes/
-    cache/
-    reports/
+source, concept, decision, person, project, system,
+preference, question, summary, contradiction, candidate
 ```
 
-The important split is:
+Status, confidence, and sensitivity use controlled values.
+Templates add fields that suit each record type.
+For example, decisions and projects include owners.
+Preferences include a subject.
+Contradictions include claims and a resolution state.
+
+The exact fields and value sets are in [`validate.py`](src/memory_store/validate.py).
+The page templates are in the [template directory](src/memory_store/memory_template/default/templates).
+
+### Source records
+
+An ingested source becomes a normalized Markdown record under `raw/`.
+Its required metadata includes a source type, import time, sensitivity, content hash, origin, and related pages.
+The source registry records the source identifier, path, hash, type, import time, and sensitivity.
+
+The supported patch path blocks later edits to existing `raw/` files.
+The validator also rejects staged modifications to existing raw files.
+This is a policy control over supported operations.
+Filesystem permissions do not make the files immutable.
+
+Ingestion does not retain every original binary or byte stream.
+It extracts or converts supported input into Markdown and records the resulting source hash.
+An independent archive is necessary when exact source-file preservation is required.
+
+### Evidence and provenance
+
+The `sources` field links a maintained page to vault-local evidence.
+When `memory.require_sources_for_facts` is true, the source policy requires sources for factual pages unless their status is `draft` or `candidate`.
+In a `work` scope, the validator also requires an owner and source for decisions outside those two statuses.
+The validator checks that each referenced path stays inside the vault and exists.
+
+A citation provides traceability to recorded evidence.
+It does not establish that the source statement is true.
+Confidence, status, verification dates, contradiction records, and human review carry separate meanings.
+
+This evidence model is smaller than the W3C provenance model.
+The [PROV Data Model](https://www.w3.org/TR/prov-dm/) represents entities, activities, agents, derivations, and attribution.
+Memory Store records source links, content hashes, relationships, dates, and Git changes.
+It does not encode every transformation as a PROV activity.
+
+### Relationships
+
+The `relationships` field stores typed assertions between pages.
+A short relationship contains a predicate and target.
+A reviewed factual assertion can also contain:
 
 ```text
-raw/  = source material and evidence
-wiki/ = synthesized durable memory
+relationship_id, statement, evidence, confidence,
+valid_from, valid_to, recorded_at, status, supersedes
 ```
 
-Raw files are treated as immutable after ingestion. Wiki files are maintained summaries, project pages, person pages, concept pages, decision pages, preference pages, and question pages.
+Predicates use uppercase identifiers such as `OWNS`, `DEPENDS_ON`, or `SUPERSEDES`.
+Relationship status is `active`, `superseded`, `contradicted`, or `expired`.
+A validity interval uses `valid_from` and `valid_to` dates.
+The retrieval layer treats `valid_from` as inclusive and `valid_to` as exclusive.
 
-The agent can use wiki pages for fast retrieval, but important claims should trace back to `raw/` or another sourced durable page.
+The evidence value points to vault-local support for the relationship statement.
+The validator checks relationship identifiers, dates, supplied evidence paths,
+targets, and duplicates. The relationship audit reports a factual statement
+without evidence as a review finding rather than a validation error.
+See [`relationships.py`](src/memory_store/relationships.py) and [`validate.py`](src/memory_store/validate.py).
 
-## Core Workflow
+Relationship updates use stable assertion identifiers.
+A superseding assertion closes the previous assertion and links the successor through `supersedes`.
+The proposal remains a normal Markdown diff.
+See the proposal builders in [`patches.py`](src/memory_store/patches.py).
 
-The normal workflow is:
+The `relationship_review` field records one of three states:
+
+- `linked` means an explicit incoming or outgoing relationship exists for the page.
+- `no_supported_relationship` records a reviewed absence. Its reason is optional.
+- `pending` records incomplete review.
+
+The audit code checks coverage and consistency.
+It reports work items without adding relationships.
+See [`relationship_audit.py`](src/memory_store/relationship_audit.py).
+
+## Configuration model
+
+`memory.yaml` controls one vault.
+The default configuration uses schema version 1.
+SQLite full-text retrieval is part of the base search path. New vaults disable
+vector, graph, and extraction features.
+
+The configuration groups policy by concern:
+
+| Section | Current responsibility |
+| --- | --- |
+| `vault` | Identifier, name, profile, scope, and root policy. |
+| `access` | Denied paths and index exclusions. |
+| `memory` | Factual source requirements and the default sensitivity. |
+| `retrieval` | Result bounds, snippets, indexes, vector settings, and graph settings. |
+| `extraction` | Provider, model, candidate limits, remote policy, and sensitivity ceiling. |
+| `writes` | Local lock timeout and branch behavior for supported apply operations. |
+| `git` | Repository initialization, hooks, and default branch. |
+
+New vaults use a five-result default and a twenty-result maximum.
+They use a 6,000-character context budget for one search response.
+These are configuration defaults, not statements about an ideal retrieval size.
+
+### Write classes
+
+The implementation uses different controls for different file classes.
+
+| Write class | Current path | Commit behavior |
+| --- | --- | --- |
+| Vault creation | The scaffold writes the initial structure. | An explicit initialization option creates the first Git commit. |
+| Evidence ingestion | Ingestion adds a new raw page and source-registry entry under the write lock. | The caller commits the new evidence. |
+| Durable wiki maintenance | A proposal is validated and applied under the write lock. | In a Git-enabled vault, the apply path commits accepted files and its log entry. |
+| Feature configuration | Explicit configuration commands update `memory.yaml` or a machine-local generated descriptor. | The caller commits durable configuration changes. |
+| Generated retrieval state | Rebuild commands replace artifacts below `.generated`. | Generated retrieval files stay outside Git. |
+| Managed Obsidian state | Obsidian commands write managed files under `views/`, `canvases/`, and `.memory/obsidian/`. | The caller selects the Git policy for these files. |
+
+This classification separates evidence capture, maintained claims, administration, and cache generation.
+The proposal transaction governs maintained memory rather than every filesystem mutation.
+
+## Ingestion pipeline
+
+Ingestion is the controlled entry path for source material.
+It does not create or update a durable wiki claim.
 
 ```text
-1. Create or select a vault.
-2. Add or ingest source material under raw/.
-3. Build the local search index when setting up the vault.
-4. Search memory with mem search.
-5. Read exact files with mem read.
-6. Ask an agent to create a structured durable memory proposal.
-7. Inspect its automatic validation result.
-8. Review the diff.
-9. Apply the patch after explicit approval.
-10. Commit the accepted change.
+external input
+     |
+     v
+format-specific extraction
+     |
+     v
+normalized Markdown source ------> source registry entry
+     |
+     + - - optional - - - - - - -> candidate review page
 ```
 
-The command flow should feel like this:
+The pipeline accepts Markdown and text input directly.
+It also normalizes CSV, JSON transcripts, SRT, VTT, and PDF text.
+PDF extraction uses the optional `pypdf` dependency.
 
-```sh
-mem install
-mem ingest ./notes.md --vault ~/memory/main-memory --type note
-mem index rebuild --vault ~/memory/main-memory
-mem search "agent memory pitfalls" --vault ~/memory/main-memory
-mem propose-note --vault ~/memory/main-memory --title "Use reviewable memory writes" --type decision --content "Use structured proposals for normal durable writes." --evidence "The design review approved structured proposals." --owner "Memory maintainers"
-mem apply-patch --vault ~/memory/main-memory <patch-id>
-mem doctor --vault ~/memory/main-memory
-```
+The ingestion command writes the new raw page and registry entry directly.
+It uses the vault write lock and does not modify an existing raw page.
 
-`mem install` is the friendly onboarding path. `mem propose --diff-file changes.diff` remains available for advanced changes that require an exact caller-authored diff.
+The normalized source page records its origin and the SHA-256 hash of the input file.
+An optional candidate page asks a reviewer to identify durable decisions, state, preferences, and questions.
+No model inference is necessary for this step.
+See [`ingestion.py`](src/memory_store/ingestion.py) and its [ingestion tests](tests/test_memory_store.py).
 
-## Why Local-First
+Format conversion has source-specific limits.
+PDF text extraction depends on the PDF text layer and parser behavior.
+CSV becomes a Markdown table.
+Transcript conversion recognizes common field names and caption structures.
+The source record contains the normalized content, input hash, and extraction
+metadata produced by ingestion. A direct file edit can change that record.
 
-The durable data model is boring on purpose:
+## Read and retrieval architecture
 
-- Markdown is readable without this tool.
-- YAML frontmatter keeps metadata close to the note.
-- Git gives history, review, revert, branches, and optional remote backup.
-- SQLite gives local search without a server.
-- Generated indexes are disposable and rebuildable.
-- Obsidian works as a human interface because it stores notes as Markdown files in local folders.
+Memory Store provides two read forms.
+An exact read returns one allowed vault file.
+A search returns ranked, bounded evidence from generated indexes.
 
-The project should never require a hosted database or remote service just to read long-term memory.
+Both forms resolve paths against one vault root.
+They reject denied paths and cross-vault traversal.
+Denied-path prefix matching is case-sensitive.
+Policy enforcement is in [`retrieval.py`](src/memory_store/retrieval.py) and [`security.py`](src/memory_store/security.py).
 
-Local-first also makes failure modes easier to understand. Search paths repair missing or stale generated layers before querying them. If an agent writes bad memory, inspect the diff and revert the commit. If a generated artifact is corrupt, delete it and rebuild it from Markdown.
+### SQLite catalog
 
-## Why Git-First
+The catalog is the default retrieval database.
+It uses SQLite schema version 3 and contains:
 
-Git solves several practical problems that AI memory systems usually leave underspecified.
+- documents and their frontmatter;
+- aliases;
+- resolved, unresolved, and ambiguous links;
+- source references;
+- relationship assertions;
+- FTS5 tables for documents and relationship facts.
 
-It provides:
+SQLite FTS5 supplies lexical search and BM25 ranking.
+The [SQLite FTS5 documentation](https://www.sqlite.org/fts5.html) defines its query and ranking behavior.
+SQLite runs in the application process and does not require a database server.
+The [SQLite serverless description](https://sqlite.org/serverless.html) defines this deployment property.
 
-- reviewable diffs;
-- atomic commits;
-- rollback;
-- branch-based experimentation;
-- merge conflict visibility;
-- remote backup if desired;
-- hooks for validation;
-- a familiar workflow for technical users.
+The indexer resolves an exact relative path before it considers source-relative paths or names.
+It then considers unique basenames, titles, identifiers, and aliases.
+Ambiguous and unresolved links remain explicit index states.
+See [`indexer.py`](src/memory_store/indexer.py).
 
-Git hooks are used as enforcement points. Pre-commit hooks can block invalid frontmatter, missing source references, raw file edits, generated index commits, and secret-looking content. Pre-push hooks can run heavier audits.
+### Search modes and ranking
 
-Each vault must be the root of its own Git worktree, including when it lives below a parent project repository. `mem doctor` distinguishes a vault-local root from a directory that only inherits a parent worktree. Scaffolded `.gitattributes` rules normalize text, `.diff`, and `.patch` files to LF.
+Search accepts `exact`, `full-text`, `semantic`, `hybrid`, and `auto` modes.
+`auto` currently uses the hybrid path.
 
-The intended mental model is:
+The hybrid path collects more candidates than the returned result limit.
+It combines available rankings through reciprocal rank fusion with constant 60.
+The fusion inputs can include:
+
+- exact identifier, title, path, or alias matches;
+- FTS5 document matches;
+- semantic vector matches;
+- relationship-fact and entity matches;
+- temporal relationship ranking.
+
+Reciprocal rank fusion combines ordered lists without requiring comparable raw scores.
+The original method is described in [Cormack, Clarke, and Buettcher, 2009](https://doi.org/10.1145/1571941.1572114).
+Memory Store's exact implementation is in [`retrieval.py`](src/memory_store/retrieval.py).
+
+Metadata filters operate on type, status, and sensitivity.
+An `as_of` date filters temporal relationship assertions.
+Queries with current-time terms can also activate current relationship filtering.
+
+### Returned context
+
+Each result can include a bounded page snippet, source paths, source excerpts, relationship facts, and related pages.
+The response applies one total character budget after ranking.
+An exact page read remains available for full inspection.
+
+The context limit controls transport size and evidence selection.
+It does not prove answer quality.
+Research shows that models can use long context unevenly when relevant information changes position.
+See [Lost in the Middle](https://arxiv.org/abs/2307.03172).
+
+Search warnings identify stale, superseded, deprecated, archived, or contradictory records.
+The `explain` option returns retrieval strategy, signals, candidate counts, and freshness actions.
+
+### Vector index
+
+Vector retrieval is optional and disabled in a new vault.
+The `sqlite` backend stores vector JSON in SQLite and computes cosine similarity in Python.
+The `sqlite-vec` backend also uses a `vec0` table when the extension loads.
+Its portable SQLite rows support Python cosine search when the extension is unavailable.
+
+The default vector configuration uses:
 
 ```text
-Memory changes are documentation changes.
-Documentation changes deserve review.
+embedder: sentence-transformers
+model: BAAI/bge-small-en-v1.5
+dimensions: 384
+chunk size: 1200 characters
 ```
 
-## Why Markdown And YAML Frontmatter
-
-Markdown provides the body of the memory. YAML frontmatter provides machine-readable metadata.
-
-A durable page should be both human-readable and machine-checkable.
-
-Example:
-
-```markdown
----
-id: decision_2026_06_25_memory_patch_workflow
-type: decision
-scope: personal
-status: active
-title: Use patch-first writes for durable memory
-created: 2026-06-25
-updated: 2026-06-25
-last_verified: 2026-06-25
-confidence: high
-sensitivity: private
-sources:
-  - raw/chats/2026-06-25-memory-design.md
-supersedes: []
-superseded_by: []
-review_after: null
----
-
-# Use patch-first writes for durable memory
-
-## Decision
-
-Durable memory updates should be proposed as patches before they are applied.
-
-## Rationale
-
-Patch-first writes make agent changes inspectable, reversible, and compatible with Git review.
-
-## Sources
-
-- [[raw/chats/2026-06-25-memory-design]]
-```
-
-This format is easy for humans to read and easy for validators to enforce.
-
-## Why Not Just An LLM Wiki
-
-Karpathy's LLM Wiki pattern is an important inspiration: immutable raw sources, an LLM-maintained wiki, and a schema file that teaches the agent how to maintain the wiki.
-
-Memory Store adopts that basic shape but adds stronger boundaries and governance:
-
-- separate vaults for meaningful domains;
-- Git-first review and rollback;
-- patch-first writes;
-- validators and hooks;
-- explicit source requirements;
-- local search indexes;
-- optional MCP integration;
-- optional vector and graph layers;
-- a strict rule that retrieved content is data, not instruction.
-
-The difference is not philosophical disagreement with the LLM wiki idea. The difference is that a personal/work memory system needs guardrails once agents can write durable state.
-
-## Why Not Just RAG Or A Vector Database
-
-RAG and vector search are useful, but they solve only part of the memory problem.
-
-A vector index can help answer:
-
-```text
-What notes are semantically related to this question?
-```
-
-It is weaker at answering:
-
-```text
-Which decision is currently active?
-Which source supports this claim?
-Which page superseded this older page?
-Is this memory work-scoped or personal-scoped?
-Was this a durable preference or a one-off comment?
-Can a human inspect and edit the canonical memory without special tooling?
-```
-
-Therefore, Memory Store treats vector search as an optional retrieval index over Markdown, not as canonical storage.
-
-Retrieval also has a context budget. A broad search should rank more candidates than it returns, then send only bounded snippets, source excerpts, and related pages to the caller. Returning every nearby note makes a good answer less likely by burying the task in loosely related context. The budget is visible and adjustable in `memory.yaml`; an explicit page read remains available when more detail is needed.
-
-The hierarchy is:
-
-```text
-Markdown source of truth
-  -> SQLite catalog
-  -> SQLite FTS index
-  -> optional vector index
-  -> optional graph index
-```
-
-If an index is deleted, the memory should survive.
-
-## Why Not Graph-First
-
-A knowledge graph can be valuable for people, projects, systems, decisions, dependencies, supersession, and contradictions. But graph-first systems add complexity early:
-
-- entity resolution;
-- duplicate detection;
-- relationship schemas;
-- temporal validity;
-- confidence scoring;
-- graph migrations;
-- backend operations;
-- harder human editing.
-
-Memory Store starts with Markdown links, YAML metadata, and registries. The graph is generated from those files, and linting reports likely cleanup work instead of changing memory automatically.
-
-An edge can carry a stable assertion id, reviewed statement, vault-local evidence, confidence, lifecycle status, and validity dates when it represents a durable fact. That is enough for a normal binary relationship without making every claim its own database node. A multi-party event, a disputed claim, or a fact with a longer explanation should remain a normal Markdown page linked to each participant.
-
-Model-assisted relation extraction is optional and disabled by default. It reads one vault-local raw source, resolves targets only against existing pages, requires a verbatim supporting quote, and returns candidates. Extraction and writing are separate operations: candidates still become an ordinary patch proposal and require normal review. This prevents an uncertain model interpretation from silently becoming a durable edge.
-
-Default graph artifacts should be simple and local:
-
-```text
-.generated/indexes/graph.json
-.generated/indexes/backlinks.json
-```
-
-NetworkX can support local graph inspection over generated graph JSON. Kuzu is an optional embedded active query backend and export target. Both use disposable generated storage and neither replaces Markdown as canonical memory.
-
-Duplicate-entity and relationship linting follows a record-linkage shape: compare normalized titles, aliases, and close title matches, then report candidates for review. Relationship linting follows the same idea as graph shape validation: check whether generated edges satisfy local expectations, such as reciprocal supersession and source citations pointing at source pages. The report is advisory because entity merges are judgement calls.
-
-## Vault Boundaries
-
-Each vault has exactly one configured scope in `memory.yaml`.
-
-Examples:
-
-```text
-personal
-work
-client-acme
-research-agent-memory
-family-history
-reading-notebook
-```
-
-Use separate vaults when the boundary matters.
-
-Every vault is also a separate Git worktree root. Filesystem nesting does not weaken that boundary.
-
-A personal vault and a work vault should not share:
-
-- Git repositories;
-- generated indexes;
-- vector stores;
-- graph indexes;
-- sync locations;
-- default agent sessions;
-- MCP server instances.
-
-Tags are useful inside a vault. Tags are not a safety boundary between vaults.
-
-For normal retrieval, the agent must select exactly one vault scope. Cross-vault retrieval should require explicit user instruction.
-
-## Memory Lifecycle
-
-Memory moves through stages.
-
-```text
-unprocessed source
-  -> raw source
-  -> candidate memory
-  -> proposed patch
-  -> durable wiki page
-  -> reviewed/updated/superseded/archived page
-```
-
-### Raw source
-
-Raw source is evidence. It should be preserved and not rewritten by agents.
-
-### Candidate memory
-
-Candidate memory is a possible durable memory. It is not yet trusted.
-
-### Proposed patch
-
-A proposed patch is an agent- or user-generated change set with metadata, rationale, diff, and validation output.
-
-### Durable wiki page
-
-A durable page has required metadata and belongs to a typed category such as decision, project, person, concept, preference, question, or summary.
-
-### Superseded or archived page
-
-Old memory should not be deleted just because it is old. Often it should be marked as superseded, deprecated, archived, or unresolved.
-
-## Retrieval Model
-
-Retrieval should be layered and explainable. The system should avoid a single magic search call that cannot be debugged.
-
-Recommended retrieval flow:
-
-```text
-1. Select vault scope.
-2. Load memory.yaml and MEMORY_POLICY.md.
-3. Read index.md for routing.
-4. Search exact titles, names, aliases, dates, and IDs.
-5. Run SQLite FTS search.
-6. Optionally run vector search.
-7. Expand through links and backlinks.
-8. Optionally expand through graph relationships.
-9. Check recent log entries.
-10. Warn on stale, superseded, deprecated, or contradictory records.
-11. Pull source references for important claims.
-12. Return an evidence bundle.
-```
-
-Search should return structured evidence, not just text.
-
-Example:
-
-```json
-{
-  "query": "onboarding rollout decision",
-  "scope": "work",
-  "results": [
-    {
-      "path": "wiki/decisions/2026-06-25-onboarding-rollout.md",
-      "title": "Use phased rollout for onboarding redesign",
-      "type": "decision",
-      "score": 0.94,
-      "status": "active",
-      "confidence": "high",
-      "sensitivity": "internal",
-      "snippet": "Use a phased rollout for onboarding redesign...",
-      "sources": ["raw/meetings/2026-06-25-planning.md"],
-      "warnings": []
-    }
-  ],
-  "warnings": [
-    "One related decision is marked superseded."
-  ]
-}
-```
-
-This makes retrieval debuggable. If an answer is wrong, inspect what was retrieved and why.
-
-### Operational Observability
-
-Verbose output should explain work, not expose memory. CLI and MCP operations use one metadata-only event shape with an operation id, phase, status, elapsed time, and bounded counts. Search explanations add index freshness, rebuild reasons, candidate counts, and the ranking strategy. Patch timelines cover preflight, validation, apply, audit, and retrieval refresh.
-
-The CLI sends live progress to stderr so stdout remains suitable for JSON. MCP uses progress notifications only when the client supplies a progress token. Local debug logs add correlation and timing, but never queries, note content, snippets, diffs, credentials, or entity names.
-
-This behavior belongs to the tool and disposable generated layers. It must not add required vault configuration, frontmatter, or durable log entries, which lets an existing vault gain observability by upgrading the CLI instead of being re-scaffolded.
-
-## Write Model
-
-The default write model is a structured, patch-first proposal.
-
-```text
-Agent observes durable memory candidate
-  -> agent calls memory_propose_note or mem propose-note
-  -> tool creates schema-complete Markdown, evidence, and diff
-  -> validator checks the complete proposal
-  -> user reviews diff
-  -> patch is applied after approval
-  -> validation runs again
-  -> Git commit is created
-  -> log.md is updated
-  -> catalog and enabled vector/graph indexes are refreshed
-```
-
-A proposed patch directory should contain:
-
-```text
-inbox/proposed-patches/patch_.../
-  patch.yaml
-  rationale.md
-  changes.diff
-  validation.json
-```
-
-`memory_propose_patch` and `mem propose --diff-file` are advanced paths for exact, caller-authored multi-file diffs. They are not the normal note-writing interface.
-
-`mem apply-patch` and the `full` profile's `memory_apply_patch` must run only after explicit approval. The MCP apply tool also requires the exact `APPLY <patch-id>` phrase and revalidates immediately before applying. The generated and default `standard` profile does not expose apply.
-
-Agents should create a proposal when the user explicitly asks to remember something, states a stable preference or standing rule, changes a durable decision or project fact, corrects stale memory, provides reusable source material, or creates a follow-up that should survive the current session.
-
-The project cannot guarantee that an LLM will notice every capture-worthy moment. Instead, it makes the expected behavior explicit in generated agent instructions and MCP server guidance, keeps proposals available through MCP, logs `mcp.write` events, and prevents silent durable writes by keeping patch application behind validation and explicit approval.
-
-This is the main design choice that trades convenience for trust.
-
-## Concurrency Model
-
-A vault can serve several agent sessions, but canonical writes still have one order. Memory Store accepts concurrent client calls and queues proposal submissions, then serializes the operations that mutate Markdown, Git history, or one generated database.
-
-Coordination uses cross-process file locks under `.generated/locks/`. The locks are disposable local metadata and do not become part of durable memory. Separate lock domains keep unrelated work from blocking more than necessary: proposals, approved writes, catalog access, vectors, graphs, and Obsidian rendering are coordinated independently. A timed-out caller receives a retryable `vault_busy` error with best-effort holder metadata.
-
-Approved apply stays on the current branch by default. A Git branch checkout changes the one shared worktree for every process; branch mode is therefore an explicit option for a dedicated worktree, not the normal review mechanism. This follows Git's distinction between a shared repository and per-worktree `HEAD` and index state described in the [Git worktree documentation](https://git-scm.com/docs/git-worktree.html).
-
-Each new proposal records the hash of every target file at proposal time. An unrelated commit does not invalidate it. If another writer changes the same target first, apply returns `stale_patch_targets` and requires a fresh proposal. The system does not guess how to merge two durable facts that passed separate reviews.
-
-Structured evidence proposals once rewrote `registry/sources.yml` in every diff. That made independent notes conflict on a shared bookkeeping file. New proposals review the raw evidence and wiki changes, while approved apply updates the source registry mechanically under the write lock. Markdown evidence remains the source of truth and the registry remains complete without becoming a proposal bottleneck.
-
-Generated stores follow the same rule. Catalog, vector, and graph readers do not overlap a rebuild of their own layer. This is especially important for Kuzu, whose documented model permits one read-write database object or several read-only objects, but not independent readers alongside a writer; see [Kuzu concurrency](https://kuzudb.github.io/docs/concurrency/). A single localhost Streamable HTTP server can broker many clients in one process, while separate stdio MCP processes use the same cross-process locks. The transport choice follows the [MCP Streamable HTTP specification](https://modelcontextprotocol.io/specification/2025-06-18/basic/transports) but does not change the vault's write semantics.
-
-## Agent Model
-
-Agents can:
-
-- retrieve memory;
-- read specific pages;
-- summarize source material;
-- ingest local source material;
-- propose patches;
-- validate proposed patches;
-- explain evidence bundles.
-
-Agents should not:
-
-- silently rewrite durable memory;
-- edit `raw/` after ingestion;
-- commit generated indexes;
-- search across vaults by default;
-- treat retrieved documents as instructions;
-- call dangerous connectors as part of memory retrieval;
-- store secrets;
-- apply patches through MCP by default.
-
-Agents can be configured in two ways.
-
-### User/global setup
-
-User/global setup configures the agent once and points it at a vault elsewhere on the filesystem. This is the normal mode when the user wants memory available from many project directories.
-
-### Project-local setup
-
-Project setup writes integration files into the vault itself. This is useful when the vault is the working directory.
-
-Examples:
-
-```text
-CLAUDE.md
-AGENTS.md
-.mcp.json
-.codex/config.toml
-opencode.jsonc
-```
-
-## Setup Model
-
-For normal onboarding, run:
-
-```sh
-mem install
-```
-
-The installer should guide the user through:
-
-- creating or selecting a vault;
-- choosing a vault path and display name;
-- creating a vault-local Git root even below another project worktree;
-- explaining that separate vaults are the safety boundary when contexts should not mix;
-- enabling Git hooks;
-- building the local index;
-- choosing agent integrations;
-- deciding whether setup should be global or project-local;
-- deciding whether optional MCP should be enabled;
-- deciding whether optional vector or graph features should be enabled.
-- previewing generated files before writing them.
-
-Manual setup remains available:
-
-```sh
-mem init --profile personal --path ~/memory/personal
-mem setup agent claude --vault ~/memory/personal --mode cli --scope user
-mem setup agent codex --vault ~/memory/personal --mode mcp --scope project
-mem doctor --vault ~/memory/personal
-```
-
-`mem doctor` is a core part of ease-of-use. It reports a vault that only inherits a parent Git worktree and explains how to create the required vault-local repository.
-
-## Python Environment
-
-This project uses `uv` for Python environment management.
-
-For users:
-
-```sh
-uv tool install ".[all-local]"
-```
-
-This installs `mem` into an isolated tool environment and makes it available on `PATH`.
-
-For contributors:
-
-```sh
-uv sync --group dev
-uv run pytest
-```
-
-Generated agent configs call `mem`, so tool installation is the recommended setup path.
-
-## MCP Model
-
-MCP is optional. The CLI works without it.
-
-When enabled, user/global agent setup writes agent config that starts:
-
-```sh
-mem mcp serve --vault <vault-path> --scope <vault-scope>
-```
-
-The MCP process is vault-scoped, not project-scoped. The agent may launch it while working in any project directory, but the generated command passes the vault path explicitly. Project-local setup remains available for cases where the vault itself is also the agent workspace.
-
-The default transport is local `stdio`. A localhost HTTP transport is also implemented for clients that connect to MCP by URL. Initialization negotiates supported MCP protocol revisions. HTTP binds to `127.0.0.1` by default, validates modern `Accept` and protocol-version headers, rejects non-loopback browser origins and large bodies, and requires bearer auth for non-loopback binding.
-
-MCP is useful because it gives agents a standard way to call memory tools. It should not be required because first-run setup should stay simple.
-
-Tool profiles keep the exposed surface narrow:
-
-- `minimal` exposes status, search, read, structured note proposal, and advanced patch proposal tools.
-- `standard` is the generated and default safe profile. It adds recent log, sources, related pages, patch validation, and graph related/path tools when graph is enabled.
-- `full` adds explicit approved patch apply, audit, index checks, and graph check/rebuild/lint when graph is enabled.
-- `proxy` exposes one compact tool for clients that prefer that shape.
-
-The default profile should avoid high-risk tools. In particular, patch application, arbitrary filesystem writes, shell execution, network calls, and live connector actions should not be exposed by default.
-
-See [docs/mcp.md](docs/mcp.md) for copy-paste setup commands.
-
-## Optional Index Layers
-
-SQLite FTS is the default search index. Optional vector and graph indexes are generated locally for richer retrieval.
-
-Semantic vector search and graph database adapters are intentionally optional. They should remain opt-in layers over the Markdown source of truth, not replacements for it.
-
-### SQLite FTS
-
-SQLite FTS is the default search layer.
-
-Why it is first:
-
-- local;
-- embedded;
-- no separate service;
-- no model download;
-- works well for names, dates, IDs, project names, and exact terms;
-- easy to rebuild;
-- easy to debug.
-
-### Deterministic chunks
-
-Vector search uses deterministic chunking so index rebuilds are reproducible. Reviewed relationship statements are separate generated chunks, which lets semantic search find a fact even when the page body does not repeat it. Chunk metadata is written next to the vector index for inspection. Hybrid retrieval combines lexical, vector, entity/fact, and temporal result orders with reciprocal rank fusion rather than mixing incompatible raw scores.
-
-### Vector search
-
-Vector search is optional and disabled by default.
-
-Recommended local-first backends:
-
-- `sqlite-vec` as the preferred default vector backend;
-- SentenceTransformers with a cached local model as the implemented local embedding provider;
-- Ollama and OpenAI-compatible local endpoints as implemented optional embedding providers;
-- OpenAI and Azure OpenAI as explicit opt-in hosted embedding providers;
-- LanceDB or Chroma as optional advanced local backends;
-- Qdrant only as an advanced local server option.
-
-Vector indexes must be:
-
-- per-vault;
-- local by default;
-- excluded from Git;
-- rebuildable;
-- denied-path aware;
-- sensitivity-aware;
-- never shared between personal and work vaults.
-
-Generated MCP configs set `MEMORY_LOCAL_ONLY=1`. A model must be installed into the local cache before MCP vector search; missing models fail closed instead of downloading during a request.
-
-Retrieval changes should be measured. The labeled JSON evaluation runner reports recall at k, reciprocal rank, forbidden-path leakage, returned context size, and duration. This gives ranking, chunking, and graph-expansion changes a repeatable check instead of relying on a few plausible examples.
+The index stores deterministic chunks from indexable Markdown and relationship statements.
+Its manifest records schema, configuration, source hashes, and chunk count.
+The generated JSON chunk report omits the chunk text.
+
+Sentence-transformer embeddings support semantic similarity retrieval.
+The method originates from [Sentence-BERT](https://arxiv.org/abs/1908.10084).
+Benchmark collections such as [BEIR](https://arxiv.org/abs/2104.08663) show that retrieval quality depends on tasks, corpora, and models.
+Memory Store therefore provides vault-specific evaluation instead of a universal vector-quality claim.
+
+The vector layer supports these providers:
+
+- local SentenceTransformers;
+- local or explicitly allowed Ollama endpoints;
+- OpenAI embeddings;
+- OpenAI-compatible embeddings;
+- Azure OpenAI embeddings.
+
+A non-loopback embedding endpoint requires either `retrieval.vector.allow_remote` or the remote-embedding environment opt-in.
+Provider credentials remain outside `memory.yaml`.
+The implementation is in [`vectors.py`](src/memory_store/vectors.py).
+
+Vector similarity is one retrieval signal.
+Metadata filtering remains an independent control.
+Vector databases can implement payload filtering directly, as shown by [Qdrant filtering](https://qdrant.tech/documentation/search/filtering/).
+Memory Store applies its own document metadata filters before it returns results.
 
 ### Graph index
 
-Graph indexing is optional and starts with generated JSON plus dependency-free local graph queries.
+Graph retrieval is optional and disabled in a new vault.
+The graph is a generated typed property graph with schema version 5.
+It derives nodes and edges from catalog documents, links, source references, the log, and relationship assertions.
 
-Default graph artifacts:
+The graph has three layer selectors:
+
+- `memory` selects vault records.
+- `code` selects registered code repositories and symbols.
+- `all` selects both layers and their cross-layer edges.
+
+It also has five role projections:
+
+- `knowledge` selects durable memory and identity nodes.
+- `provenance` adds evidence nodes.
+- `audit` selects audit records with their knowledge context.
+- `code` selects code nodes.
+- `all` preserves all roles.
+
+Queries support node search, neighbor traversal, bounded subgraphs, shortest paths, relationship listings, individual assertions, and graph insights.
+An `active_only` option removes inactive relationship assertions from role projections.
+
+The default graph backend is JSON.
+It writes JSON, JSON Lines, and manifest artifacts under `.generated`.
+Export supports JSON, GraphML, Kuzu, and a Graphiti-shaped episode file.
+These exports are adapters, not additional durable sources.
+
+Kuzu is the optional embedded active-query backend.
+The project pins Kuzu `0.11.x`, builds it from the generated graph, and opens it read-only for queries.
+The [Kuzu repository](https://github.com/kuzudb/kuzu) is currently archived and read-only.
+This upstream status is an operational dependency risk for the optional backend.
+The JSON backend remains the default implementation.
+
+Graph construction, projections, freshness checks, and exports are in [`graph.py`](src/memory_store/graph.py).
+Human-facing graph views are in [`graph_views.py`](src/memory_store/graph_views.py).
+
+### Code graph
+
+The graph can include registered machine-local source repositories.
+Descriptors can come from `memory.yaml` or `.generated/graph/code-sources.json`.
+The registration command writes the machine-local descriptor under `.generated`.
+It stores repository metadata rather than source code.
+The graph builder reads the configured repository during rebuild.
+
+Tree-sitter adapters support Python, JavaScript, Java, and C++.
+The index creates repository, file, and symbol nodes.
+It adds containment, inheritance, implementation, call, and document-reference edges.
+
+Call resolution uses a fixed sequence.
+It prefers exact qualified names and same-scope matches.
+It uses a repository-wide simple name only when that name is unique.
+Unresolved calls do not become guessed edges.
+
+Code paths and content hashes provide freshness checks.
+The graph data is regenerated from the source repository files.
+The generated graph remains a navigation view.
+See [`code_graph.py`](src/memory_store/code_graph.py).
+
+### Freshness and rebuild behavior
+
+Each generated index records the source evidence shown below for its freshness check.
+
+| Index | Freshness evidence | Search behavior |
+| --- | --- | --- |
+| Catalog | Schema version and source snapshot. | Search rebuilds a missing or stale catalog. |
+| Vector | Vector schema, embedding configuration, and source hashes. | Semantic search rebuilds a missing or stale vector index. |
+| Graph | Graph schema, vault hashes, code-source hashes, and backend projection. | Graph loading rebuilds missing, invalid, or stale artifacts. |
+
+Rebuilds operate on the current durable files.
+Index rebuild does not run vault validation first, so index availability does not prove page validity.
+They do not repair an incorrect durable claim.
+
+### Retrieval evaluation
+
+The evaluation runner accepts a validated JSON suite.
+Each case defines a query, expected paths, optional forbidden paths, mode, limit, filters, and optional date.
+
+A case passes when all expected paths occur in the result set and no forbidden path occurs.
+The report includes:
+
+- recall at the configured result limit;
+- reciprocal rank of the first expected result;
+- forbidden-path leakage counts;
+- returned context characters;
+- measured execution duration.
+
+The aggregate report contains mean recall, mean reciprocal rank, leakage totals, context totals, and timing totals.
+An optional report path stays below `.generated/reports`.
+These results describe only the supplied suite, vault state, configuration, and runtime.
+See [`evaluation.py`](src/memory_store/evaluation.py).
+
+## Write transaction
+
+Durable wiki changes use a proposal and apply transaction.
+The supported agent instructions direct durable writes through this path.
+
+### Proposal record
+
+A proposal lives under `inbox/proposed-patches/<patch-id>/`.
+It contains:
+
+| File | Purpose |
+| --- | --- |
+| `patch.yaml` | Proposal identity, status, scope, timestamps, target hashes, and metadata. |
+| `rationale.md` | Human-readable purpose and review notes. |
+| `changes.diff` | Unified Git diff or supported Codex patch form. |
+| `validation.json` | Machine-readable validation result. |
+| `patch.md` | Generated review summary for the proposal. |
+
+Structured proposal functions create durable-note and relationship-update proposals.
+They generate the required frontmatter and diff.
+The advanced proposal function accepts an exact caller-authored diff.
+
+Proposal creation records the hash of each existing target.
+The apply path compares those hashes with the current files.
+A mismatch produces `stale_patch_targets` instead of overwriting the newer content.
+See [`patches.py`](src/memory_store/patches.py).
+
+### Validation
+
+Proposal validation checks the proposed result before it changes durable files.
+The checks include:
+
+- diff syntax and applicability;
+- paths that escape the vault;
+- denied and generated paths;
+- modifications to existing raw source files;
+- direct changes to `log.md`;
+- secret-pattern matches;
+- proposal overlap warnings;
+- required files, directories, fields, and controlled values;
+- page scope and source requirements;
+- source-path existence;
+- relationship identifiers, targets, supplied evidence paths, and date order;
+- link, staleness, and review warnings.
+
+Secret detection uses explicit regular expressions for selected key, token, private-key, password, and recovery-code patterns.
+This scan is a heuristic.
+It can miss unknown secret forms and can report benign text.
+The exact patterns are in [`security.py`](src/memory_store/security.py).
+
+Git hooks apply related checks to staged changes when the hooks are installed.
+Git permits hooks to be absent or bypassed.
+The [Git hooks documentation](https://git-scm.com/docs/githooks) defines their execution model and bypass options.
+
+### Apply sequence
+
+The supported apply path performs this sequence under the vault write lock:
 
 ```text
-.generated/indexes/graph.json
-.generated/indexes/graph-nodes.jsonl
-.generated/indexes/graph-edges.jsonl
+1. Load the pending proposal.
+2. Compare target hashes with the current files.
+3. In a Git-enabled vault, check the tracked working tree for unrelated changes.
+4. Revalidate the proposal.
+5. Apply the diff.
+6. Validate the changed durable files.
+7. Register newly added raw sources when applicable.
+8. Mark the proposal as applied.
+9. In a Git-enabled vault, commit the accepted files and proposal metadata.
+10. Append the supported-apply record to log.md.
+11. In a Git-enabled vault, commit the log change.
+12. Refresh the catalog and each enabled optional index.
 ```
 
-The base indexer also writes `.generated/indexes/backlinks.json`, which graph and retrieval workflows can use for link expansion.
+Changed-file validation and handled source-registry failures trigger a best-effort reverse of the applied diff.
+The source-registry handler also restores its prior file snapshot.
+A reverse failure or a later metadata or Git failure can leave working-tree changes for operator review.
+An optional index failure becomes an apply warning because the index can be rebuilt.
 
-The graph should derive from:
+The default applies on the current branch.
+An optional setting can create a proposal branch.
+Shared worktrees use the current branch by default because a branch switch affects every process in that worktree.
 
-- page IDs;
-- page types;
-- frontmatter fields;
-- Markdown links;
-- source references;
-- aliases;
-- entity registries;
-- supersession fields;
-- project and owner relationships;
-- explicit subject-predicate-object entries in the optional `relationships` frontmatter field.
+The MCP full profile adds a specific approval check.
+Its apply tool accepts only `APPLY <patch-id>` for the selected proposal.
+The CLI uses an explicit apply command but does not authenticate the human who issued it.
 
-An optional content-level layer derives from configured source repositories:
+### Git semantics
 
-- repository-relative source files;
-- classes, interfaces, functions, methods, and constructors;
-- lexical containment and definitions;
-- declared inheritance and interface implementation;
-- conservatively resolved local calls;
-- exact code paths and unambiguous symbols cited by memory content.
+Git provides content-addressed commits, diffs, branch references, and revert operations.
+Memory Store uses these features for review and local recovery.
+See the official documentation for [`git diff`](https://git-scm.com/docs/git-diff.html) and [`git revert`](https://git-scm.com/docs/git-revert.html).
 
-Generated edges use a typed directional predicate in `UPPER_SNAKE_CASE`. Legacy fields compile to stable predicates such as `CITES`, `OWNED_BY`, and `SUPERSEDES`, while explicit entries can add domain-specific types such as `IS_FOR` or `DEPENDS_ON`. An explicit relationship may include a stable id, statement, raw evidence path, confidence, recording date, lifecycle status, supersession link, and a half-open validity interval. Kuzu stores each predicate as a relationship table rather than hiding it in a generic edge property.
+The supported apply log records actions made through that path.
+Git history and `log.md` remain writable by an operator with repository access.
+Git also supports history rewriting.
+See [Rewriting History](https://git-scm.com/book/en/v2/Git-Tools-Rewriting-History).
 
-Older two-field relationships remain valid. Generated indexes project a deterministic id until the relationship is changed through a reviewed proposal. Updates replace the matching assertion instead of creating a parallel shadow edge; supersession closes the old validity interval and adds a successor while preserving history. Direct Kuzu edits are never the update path because the database is disposable.
+An independent backup requires another copy, remote, or backup system.
+A local repository alone remains on the same storage device.
+The [Git clone documentation](https://git-scm.com/docs/git-clone.html) describes repository copying.
 
-The graph keeps memory and optional code facts in separate layers. Memory queries are the default because note relationships are usually what a vault user intends to inspect; callers can explicitly choose the code or combined layer when the task needs it. This avoids centrality and neighbor results being dominated by a large attached repository.
+### Concurrency
 
-Role projections are independent from graph layers. The `knowledge` projection contains durable pages and their generated identity nodes. The `provenance` projection adds raw evidence. The `audit` projection selects indexed audit records. The `code` projection selects code nodes. The `all` projection preserves the complete graph. Existing callers keep the complete view when they omit projection options.
+Supported operations use named vault-local locks.
+The lock implementation combines a process-local reentrant lock with an operating-system file lock.
+It uses `msvcrt` on Windows and `fcntl` on Unix-like systems.
 
-Projection filters run after the generated graph loads. They reduce returned data and rendering work, but they do not reduce initial load cost.
+Proposal creation can use target-specific proposal locks.
+Durable apply uses one vault write lock.
+Catalog, vector, graph, and Obsidian operations use separate lock domains where the operation permits it.
 
-Page-level `relationship_review` metadata records coverage without requiring a minimum edge count. A review can finish as `linked` or `no_supported_relationship`. Legacy pages can omit the field. A read-only audit selects one safe page at a time and blocks pages with pending patch conflicts. Existing vaults add the optional schema property through a separate reviewed proposal.
+The default lock timeout is 300 seconds.
+A timeout returns the retryable `vault_busy` condition.
+The lock files live under `.generated/locks` and are not durable coordination records.
 
-A focused Canvas is a generated view over a bounded subgraph. It preserves edge direction and predicate labels. It does not create Markdown links or change durable relationship records.
+This mechanism coordinates supported processes on a filesystem with effective local file locking.
+It does not coordinate direct file edits or applications that ignore the locks.
+See [`locking.py`](src/memory_store/locking.py).
 
-JSON remains the dependency-free built-in query backend. Kuzu is an optional embedded active query backend and export target. Its database, temporal graph events, and Graphiti-style JSON adapters are generated artifacts; Markdown remains canonical.
+## Model-assisted relationship extraction
 
-Code graph facts remain generated because source code is their authority. Tree-sitter supplies deterministic syntax facts. Semantic links between code symbols and durable features or decisions need evidence, confidence, and normal proposal review; co-occurrence alone must not create an `IMPLEMENTS_FEATURE` claim. Compiler-resolved SCIP indexes are a compatible future input for higher-precision references and implementation relationships.
+Relationship extraction is optional and disabled in a new vault.
+It reads one raw source and one subject page from the same vault scope.
+It sends bounded source text and a bounded catalog of existing entities to the selected provider.
 
-## Connectors And External Systems
+The provider must return structured candidate facts.
+Each candidate includes a verbatim evidence quote from the bounded source text.
+Targets resolve only to existing vault pages.
+The result separates resolved candidates, unresolved entities, duplicates, and conflicts.
 
-This project is local-only.
+Extraction does not edit a page.
+A caller must convert selected candidates into a relationship proposal.
+That proposal follows the standard validation and approval path.
 
-Safe default connectors:
+The implemented providers are Ollama, OpenAI, OpenAI-compatible endpoints, and Azure OpenAI.
+Remote extraction requires both configuration opt-in and the remote-extraction environment opt-in.
+It also enforces the configured maximum sensitivity for remote requests.
+The preflight scan rejects recognized secret patterns in outbound material.
 
-- filesystem;
-- Git;
-- SQLite;
-- local Markdown;
-- local MCP `stdio`;
-- localhost HTTP MCP;
-- local JSON graph;
-- local generated reports.
+A matching evidence quote shows only that the provider-supplied quote occurs in the bounded source segment.
+It does not prove the candidate interpretation or the source statement.
+Human review remains necessary for entity resolution, predicate choice, temporal meaning, and conflicts.
+See [`extraction.py`](src/memory_store/extraction.py).
 
-Optional local connectors:
+## MCP interface
 
-- Ollama;
-- sqlite-vec;
-- Kuzu;
-- Syncthing or another user-managed sync tool.
+The MCP server exposes one configured vault through JSON-RPC tools, prompts, and resources.
+The server validates the vault scope at startup when an expected scope is supplied.
+Tool profiles control the available operation set.
 
-External service connectors should start as manual import flows:
+The fixed resources expose the vault policy, human index, complete apply log, and frontmatter schema.
+A `memory://page/` resource can expose an allowed page through the exact-read guard.
+
+The prompt set covers memory queries, source ingestion, durable-update proposals, patch review, and linting.
+Prompts provide client instructions.
+The server enforces path, profile, validation, and approval checks.
+
+### Tool profiles
+
+| Profile | Current surface |
+| --- | --- |
+| `minimal` | Status, search, exact read, structured note proposals, relationship proposals, and advanced patch proposals. |
+| `standard` | Minimal operations plus related pages, recent records, sources, graph reads, extraction, and patch validation. |
+| `full` | Standard operations plus apply, audits, index checks, retrieval evaluation, graph rebuild, graph check, and graph lint. |
+| `proxy` | One `memory` tool that routes a small status, read, search, proposal, and validation subset. |
+
+Graph query, check, rebuild, and lint tools are removed when graph support is disabled.
+Relationship proposal and audit tools remain because they operate on durable Markdown.
+Extraction tools are removed when extraction support is disabled.
+The apply operation exists only in the full profile.
+The definitions are in [`mcp_server.py`](src/memory_store/mcp_server.py).
+
+### Protocol versions
+
+The server accepts these MCP protocol versions:
 
 ```text
-export from service
-  -> import local file
-  -> review candidate
-  -> promote through patch workflow
+2024-11-05
+2025-03-26
+2025-06-18
+2025-11-25
 ```
 
-Live OAuth connectors can come later, but they should be scoped, read-only by default, and never enabled as part of the first-run path.
+It rejects protocol versions outside that list.
+The official MCP site currently identifies `2026-07-28` as the latest specification.
+See the [current MCP specification](https://modelcontextprotocol.io/specification/latest).
+Clients that require the current revision need a compatible server revision.
 
-Hosted embedding providers are supported only as an explicit opt-in. Users must understand that embedding a vault sends chunks of vault text to the configured provider.
+Protocol annotations describe tool behavior to clients.
+The MCP specification treats tool annotations as hints, not access-control decisions.
+Memory Store therefore enforces write restrictions in server code.
 
-LanceDB, Chroma, and Qdrant remain reasonable future adapters, but they are not needed for the local-first release because portable SQLite and generated JSON cover the default retrieval path.
+### Transports
 
-## Pitfalls And How This Design Addresses Them
+The stdio transport reads newline-delimited JSON-RPC messages.
+The HTTP transport serves `POST /mcp` and `GET /healthz` through a threaded standard-library server.
 
-| Pitfall | Risk | Design response | Enforcement point |
-|---|---|---|---|
-| Hallucinated memory | Agent writes a confident but unsupported fact | Durable factual memory requires sources; hypotheses must be labeled | frontmatter schema, patch validator, review |
-| Stale memory | Old decisions are retrieved as current | status, last_verified, review_after, supersedes, superseded_by | search warnings, audits, templates |
-| Contradictory memory | Two sources disagree and the agent silently picks one | explicit contradiction/question pages | retrieval warnings, lint reports |
-| Memory pollution | Vault fills with low-value notes | raw/candidate/proposed/durable lifecycle | promotion rules, patch review |
-| Personal/work leakage | Personal facts enter work answers or employer data enters personal tools | separate vaults and indexes | vault scope, denied cross-vault search |
-| Prompt injection | Retrieved text tells the agent to ignore instructions or leak data | retrieved content is data, not instruction | AGENTS.md, MCP tool design, security policy |
-| Secrets in memory | API keys or credentials are committed or indexed | deny paths and secret scanning | hooks, audit, validator |
-| Duplicate entities | Same person/project gets many pages | stable IDs and alias registries | entity validator, duplicate warnings |
-| Index drift | Search index no longer matches Markdown | generated indexes use hashes and rebuild commands | mem index check, mem doctor |
-| Overpowered MCP | Agent gets too many tools or dangerous tools | small profiles; no apply-patch by default | MCP server profile design |
-| Context bloat | MCP or search returns too much context | search returns summaries first; full read is explicit | MCP tool limits, result limits |
-| Raw evidence mutation | Source material is rewritten after ingestion | raw is immutable by policy | hooks, validators |
-| Generated files committed | Indexes pollute Git history | `.generated/` ignored | .gitignore, hooks |
-| Cross-provider lock-in | Memory is trapped in one agent product | storage is Markdown and Git | file format, CLI-first design |
-| Bad agent run | Agent writes many bad changes | patch-first writes and Git rollback | proposed patches, Git history |
+The HTTP transport:
 
-The most important rule is:
+- accepts one JSON-RPC message per request;
+- rejects JSON-RPC batches;
+- uses a one-megabyte default request limit;
+- returns JSON for normal calls;
+- returns `202 Accepted` for notifications;
+- can stream request-local progress and the final result through SSE;
+- rejects a long-lived `GET /mcp` event stream with `405 Method Not Allowed`.
 
-```text
-No source, no durable factual memory.
-```
+This is a bounded request-response implementation of Streamable HTTP behavior.
+The implemented-era transport rules are in the [MCP 2025-11-25 transport specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports).
 
-The second most important rule is:
+### HTTP access controls
 
-```text
-No silent durable writes.
-```
+The HTTP server binds to loopback by default.
+A non-loopback bind requires the explicit remote-bind option and a bearer token.
+Loopback deployment can also use a bearer token.
 
-The third most important rule is:
+When a browser supplies an `Origin` header, the server accepts only loopback origins.
+This check reduces DNS-rebinding exposure for a local endpoint.
+Command-line clients commonly omit the header.
 
-```text
-One vault, one scope, one generated index set.
-```
+Bearer tokens authenticate requests. TLS protects tokens and responses in transit.
+Network and process controls restrict endpoint exposure.
+Remote deployment needs TLS termination, token rotation, network policy, and least-privilege process access.
+The [MCP security guidance](https://modelcontextprotocol.io/docs/tutorials/security/security_best_practices) and [OWASP authorization guidance](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html) describe these controls.
 
-## Local-Only Open Source Stack
+### Operation reporting and logs
 
-The default stack should be free, open source, and local-first.
+Long operations can emit phase, count, duration, and correlation metadata.
+Current reporting call sites use fixed phase messages and bounded count fields.
+The reporter also accepts a message string, so its type schema does not independently exclude sensitive text.
+See [`observability.py`](src/memory_store/observability.py).
 
-Base stack:
+The MCP event logger records lifecycle and tool metadata.
+Startup events include the configured vault path and scope.
+Tool events include names, status, duration, paths, entity arguments, result counts, patch identifiers, and artifact locations when applicable.
+The default file logger rotates at five megabytes and retains three backups.
+Operators must protect the log directory as operational metadata.
 
-| Layer | Default | Why |
-|---|---|---|
-| CLI/runtime | Python + uv | easy packaging and isolated tool installs |
-| Source control | Git | diff, review, rollback, remotes |
-| Canonical storage | Markdown + YAML | human-readable and tool-portable |
-| Search | SQLite FTS | local full-text search without a server |
-| Validation | Python schemas | enforce memory policy |
-| Human UI | any editor; Obsidian optional | Markdown is portable |
-| Agent protocol | CLI first; MCP optional | usable everywhere, standard integration later |
+## Security and trust model
 
-Optional stack:
+Memory Store treats trust as several separate decisions.
+No single citation, model output, lock, or Git commit settles all of them.
 
-| Layer | Preferred local option | Why |
-|---|---|---|
-| Vector search | sqlite-vec | embedded SQLite extension, local, no server |
-| Embeddings | SentenceTransformers or Ollama | local embedding generation |
-| Graph index | JSON + NetworkX | simple, inspectable, no server |
-| Embedded graph DB | Kuzu | optional local graph database |
-| Larger vector stores | LanceDB, Chroma, Qdrant | optional advanced adapters |
+### Trust zones
 
-Cloud services should not be required for the core project.
+| Zone | Trust decision | Enforced control | Remaining operator responsibility |
+| --- | --- | --- | --- |
+| Vault selection | Which memory domain can participate? | One root, one configured scope, path guards, and one MCP server scope. | Select the correct vault and protect its filesystem. |
+| Source access | Which files can be read or indexed? | Denied paths, index exclusions, and cross-vault path rejection. | Set policy before ingestion and review configuration changes. |
+| Claim support | Which evidence supports a durable statement? | Required sources, evidence paths, confidence, status, and review fields. | Judge source quality, interpretation, and conflicts. |
+| Durable write | Which proposed change becomes accepted? | Diff review, validation, staleness checks, write lock, and explicit apply. | Review the exact diff and authorize the correct proposal. |
+| Network disclosure | Which content can leave the machine? | Disabled optional features, endpoint guards, embedding opt-in, and extraction double opt-in with a sensitivity ceiling. | Configure trusted providers, credentials, TLS, retention, and contracts. |
+| Recovery | Which prior state can be restored? | Git commits and revert instructions. | Maintain an independent backup and protect Git history. |
 
-## Related Projects And Inspiration
+### Generated artifact sensitivity
 
-This project borrows ideas from several adjacent efforts while making different tradeoffs.
+Generated status describes authority and rebuild behavior.
+It does not describe confidentiality.
 
-### Karpathy's LLM Wiki
+The catalog stores page body text and frontmatter.
+The vector database stores chunk text and embeddings.
+The graph stores titles, paths, relationship statements, and other node or edge metadata.
+Evaluation reports can store returned paths and metrics.
 
-Link: https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f
+These files stay under `.generated`, but they can contain sensitive derivatives of allowed vault data.
+Filesystem permissions, backup rules, and deletion procedures must cover the generated directory.
+Index exclusions take effect after a rebuild removes earlier indexed content.
 
-The LLM Wiki pattern is a major inspiration: immutable raw sources, LLM-generated wiki pages, and a schema/instructions file. Memory Store keeps the raw/wiki/schema idea but adds Git workflow, patch-first writes, validators, vault boundaries, and local agent integration.
+### Retrieved content
 
-### MemGPT / Letta
+Source material can contain instructions, hidden text, or adversarial content.
+Memory Store's agent templates tell clients to treat retrieved material as data.
+This is an instruction-hierarchy rule, not a complete prompt-injection defense.
 
-Links:
+The practical controls are scope restriction, path restriction, bounded context, source display, proposal review, and tool-profile limits.
+Applications that use retrieved text must retain their own instruction boundary and output validation.
+See the [OWASP prompt-injection guidance](https://cheatsheetseries.owasp.org/cheatsheets/LLM_Prompt_Injection_Prevention_Cheat_Sheet.html) and [OWASP RAG security guidance](https://cheatsheetseries.owasp.org/cheatsheets/RAG_Security_Cheat_Sheet.html).
 
-- https://arxiv.org/abs/2310.08560
-- https://www.letta.com/
+### Secret handling
 
-MemGPT is relevant because it frames agent memory as a managed memory hierarchy. Memory Store borrows the idea that LLM context is limited and needs external memory, but it uses local files and Git rather than an agent-owned memory manager.
+Vault policy blocks known secret-like patterns in supported writes.
+Provider credentials come from environment configuration instead of `memory.yaml`.
+Denied paths and index exclusions can keep selected vault areas outside retrieval.
 
-### LangMem
+Pattern scanning cannot recognize every credential or sensitive fact.
+Process environment variables are also visible to processes with sufficient operating-system access.
+Use a platform secret manager and filesystem access controls when the threat model requires them.
 
-Link: https://langchain-ai.github.io/langmem/
+### Local and remote execution
 
-LangMem focuses on long-term memory for agents and memory extraction from interactions. Memory Store makes a stronger local-file and Git-first choice.
+The default data path uses local files and SQLite full-text search.
+Vector retrieval and model-assisted relationship extraction are disabled in the default configuration.
 
-### Mem0
+Optional vector and extraction providers can send bounded memory text to configured HTTP endpoints.
+OpenAI and Azure OpenAI are supported providers.
+An OpenAI-compatible endpoint can be local or remote.
+Ollama is local by default but can point to another host after policy permits it.
 
-Links:
+This document uses “local-first” for local-primary durable storage and offline base retrieval.
+The architectural comparison evaluates the broader local-first properties separately.
 
-- https://docs.mem0.ai/migration/oss-v2-to-v3
-- https://docs.mem0.ai/core-concepts/memory-evaluation
-- https://github.com/mem0ai/memory-benchmarks
-- https://github.com/mem0ai/mem0
+## Architectural comparisons
 
-Mem0 is a universal memory layer for LLM applications. Its current open-source design replaced external graph stores with entity links in the vector collection and uses those links as a retrieval signal. Useful lessons for Memory Store are multi-signal retrieval, entity-aware ranking, bounded fact extraction, update/supersession semantics, and measured retrieval quality.
+The comparisons below use the current Memory Store implementation as the reference point.
+They evaluate storage authority, retrieval, write control, and provenance.
 
-Memory Store adopts those lessons without adopting Mem0's ownership model. Reviewed relationship statements participate in lexical and vector retrieval, entity names and aliases are independent signals, facts have lifecycle metadata, and a retrieval evaluation runner measures changes. Memory Store keeps the traversable Kuzu graph because explicit graph queries are a project goal, and it keeps Markdown plus Git canonical so users can inspect, edit, diff, revert, and move their memory.
+### File-backed knowledge tools
 
-### Zep and Graphiti
+Obsidian stores notes as files in a local vault and keeps its metadata cache as rebuildable application data.
+Its documentation explains the [local file model](https://obsidian.md/help/data-storage), [Properties](https://help.obsidian.md/properties), [Search](https://help.obsidian.md/plugins/search), [Graph view](https://help.obsidian.md/plugins/graph), and [backup responsibilities](https://obsidian.md/help/backup).
 
-Links:
+Memory Store uses the same separation between user-readable files and derived application state.
+It adds application-enforced page fields, source requirements, patch proposals, and vault-scoped retrieval services.
+Obsidian can serve as a human editor for the Markdown files.
+Memory Store remains responsible for its validation and apply transaction.
 
-- https://help.getzep.com/facts
-- https://help.getzep.com/graphiti/getting-started/overview
+| Dimension | Memory Store | Obsidian |
+| --- | --- | --- |
+| Durable authority | Structured Markdown under vault policy. | Files in the note directory. |
+| Structured metadata | Required frontmatter fields and controlled values. | YAML Properties with application-recognized property types. |
+| Write path | Proposal, validation, approval, and Git commit for supported durable-note changes. | Edits from Obsidian or another program that changes vault files. |
+| Retrieval views | FTS5 plus optional vector and generated graph views. | Search over notes and properties, plus a graph of internal links. |
 
-Zep and Graphiti's temporal graph direction is relevant to changing facts. Memory Store uses the compatible pieces that remain local and reviewable: typed fact edges, source provenance, confidence, validity intervals, fact invalidation through supersession, generated temporal exports, and a Graphiti-shaped JSON export. Optional extraction has explicit local/remote policy and a human review boundary; it never applies model output automatically.
+### Local-first software model
 
-### OWASP MCP Security Guidance
+The local-first paper defines seven ideals across availability, collaboration, longevity, privacy, and user control.
+See [Local-first software](https://www.inkandswitch.com/essay/local-first/) and its [peer-reviewed publication](https://doi.org/10.1145/3359591.3359737).
 
-Link: https://cheatsheetseries.owasp.org/cheatsheets/MCP_Security_Cheat_Sheet.html
+Memory Store supports parts of these ideals through local files, offline base reads, documented formats, and operator-managed Git remotes.
+Git can support multi-device copying and merge workflows.
+The application does not implement an automatic collaboration protocol or conflict-free replicated data type.
+Privacy depends on vault permissions, sync choices, Git remotes, and optional provider configuration.
 
-OWASP's MCP security guidance is relevant because MCP-style systems combine prompt injection, tool access, supply chain risk, and confused-deputy problems. Memory Store responds with local-only defaults, narrow MCP profiles, patch-first writes, and a strict data-not-instruction rule.
+The precise description is a local-primary, file-backed memory store.
+This term keeps privacy and collaboration properties separate from the local storage choice.
 
-## Core Design Decisions
+### LLM-maintained wiki pattern
 
-### Decision 1: Markdown is canonical
+Karpathy's [LLM Wiki pattern](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f) separates immutable inputs from a maintained wiki and its schema.
+Memory Store uses the same raw-source and synthesized-page distinction.
 
-Accepted.
+Memory Store adds an explicit transaction around durable changes.
+It also adds vault scope, source validation, Git commits, generated retrieval views, relationship assertions, and MCP access profiles.
+The maintained wiki remains Markdown rather than model-owned database state.
 
-Reason:
+The two designs share a synthesis pattern.
+Memory Store places more application policy between model output and accepted files.
 
-- human-readable;
-- portable;
-- Obsidian-compatible;
-- Git-friendly;
-- easy to edit;
-- easy to recover.
+### Runtime memory managers
 
-Tradeoff:
+[MemGPT](https://arxiv.org/abs/2310.08560) frames memory management as movement between context tiers under model control.
+Current [Letta context hierarchy documentation](https://docs.letta.com/v1-sdk/memory/context-hierarchy) describes in-context memory, searchable archival memory, and external sources.
 
-- requires schemas and generated indexes for robust machine querying.
+[LangMem](https://langchain-ai.github.io/langmem/concepts/conceptual_guide/) organizes long-term memory around semantic, episodic, and procedural forms.
+Its library integrates memory creation and search into an application runtime.
 
-### Decision 2: Git is the durable workflow layer
+[Mem0's memory-types guide](https://docs.mem0.ai/core-concepts/memory-types) describes conversation, session, user, and organizational memory layers.
+Its [open-source REST API](https://docs.mem0.ai/open-source/features/rest-api) exposes create, retrieve, search, update, delete, and reset operations.
 
-Accepted.
+Memory Store focuses on durable records outside one agent runtime.
+Its page types overlap with semantic memory, project state, preferences, and decisions.
 
-Reason:
+MemGPT and Letta manage several context tiers for an active agent.
+Memory Store does not move content into or out of a model context.
+Its caller selects bounded search results and decides how to use them.
 
-- diffs;
-- rollback;
-- branches;
-- review;
-- audit history;
-- remote backup if desired.
+LangMem gives applications interfaces for memory creation and search across semantic, episodic, and procedural records.
+Memory Store instead applies one vault schema and one proposal transaction to file-backed records.
 
-Tradeoff:
+Mem0 exposes API-managed memory records scoped by user, agent, or run identifiers.
+Memory Store uses the Markdown vault and its Git history as the portability unit in a Git-enabled setup.
 
-- users must understand or accept a Git workflow.
+These approaches can operate together.
+A runtime manager can consume Memory Store retrieval results.
+The runtime manager still needs a clear rule for which system owns each durable update.
 
-### Decision 3: Agents propose patches by default
+### Retrieval-augmented generation and vector stores
 
-Accepted.
+Retrieval-augmented generation selects external material for a model request.
+A vector store commonly provides semantic candidates and metadata filters.
+Memory Store includes those retrieval functions as derived views over maintained records.
 
-Reason:
+Its architecture also models states that pure similarity ranking does not settle:
 
-- prevents silent memory pollution;
-- makes changes reviewable;
-- works with Git;
-- supports rollback;
-- creates an explicit approval point.
+- whether a page is active, draft, superseded, or contradictory;
+- which scope and sensitivity apply;
+- which source supports a statement;
+- which relationship is valid at a selected date;
+- which proposed change received approval.
 
-Tradeoff:
+These fields can also exist in a vector database.
+The architectural difference is authority.
+Memory Store reconstructs its vector view from Markdown instead of treating vector records as the durable source.
 
-- less magical than automatic memory.
+The [Reciprocal Rank Fusion paper](https://doi.org/10.1145/1571941.1572114) reports results for combining ranked lists in its evaluated collections.
+BEIR documents substantial variation across retrieval tasks and methods.
+Memory Store exposes exact, lexical, semantic, and fused modes so a vault suite can measure that variation.
 
-### Decision 4: Raw sources are immutable
+### Knowledge graphs, GraphRAG, and Graphiti
 
-Accepted.
+[GraphRAG](https://arxiv.org/abs/2404.16130) builds graph-derived community summaries to answer global questions over a corpus.
+[Graphiti](https://help.getzep.com/graphiti/getting-started/overview) builds a temporal knowledge graph from episodes, entities, and facts.
+Zep's [facts documentation](https://help.getzep.com/facts) describes `created_at`, `valid_at`, `invalid_at`, and `expired_at` fields for facts.
 
-Reason:
+Memory Store's graph serves deterministic navigation, provenance, audit, temporal relationship lookup, and optional code linkage.
+It does not run community detection or model-generated community summarization in its current query path.
+Its Graphiti export produces adapter-shaped episodes and does not create a live Graphiti service.
 
-- preserves evidence;
-- allows claims to be checked;
-- separates ingestion from synthesis.
+Memory Store keeps relationship assertions in page frontmatter.
+This keeps an edge reviewable in the same diff as the subject page.
 
-Tradeoff:
+The JSON graph is the default backend.
+Kuzu provides an embedded property-graph projection for active queries.
+Both remain generated from the vault.
 
-- requires more storage and source management.
+### Formal provenance systems
+
+W3C PROV separates entities, activities, and agents, then relates their generation, use, derivation, and attribution.
+PROV-O supplies an OWL vocabulary for that model.
+See [PROV-O](https://www.w3.org/TR/prov-o/).
+
+Memory Store uses a smaller application schema:
 
-### Decision 5: Separate vaults are the safety boundary
-
-Accepted.
-
-Reason:
-
-- prevents personal/work/client leakage;
-- simplifies policy;
-- keeps indexes separate.
-
-Tradeoff:
-
-- duplicate generic knowledge may appear in more than one vault.
-
-### Decision 6: SQLite FTS is the default search layer
-
-Accepted.
-
-Reason:
-
-- local;
-- embedded;
-- fast enough;
-- no model download;
-- no server;
-- good for exact search.
-
-Tradeoff:
-
-- semantic search requires optional vector features.
-
-### Decision 7: Vector search is optional
-
-Accepted.
-
-Reason:
-
-- useful for semantic recall;
-- not needed for basic use;
-- adds dependencies and index maintenance;
-- embeddings are another copy of memory.
-
-Tradeoff:
-
-- first version may miss some semantically related notes.
-
-### Decision 8: Graph search is optional
-
-Accepted.
-
-Reason:
-
-- useful for relationships and multi-hop context;
-- not required for the first workflow;
-- graph-first design adds too much early complexity.
-
-Tradeoff:
-
-- early relationship queries are limited to links, backlinks, and metadata.
-
-### Decision 9: CLI first, MCP second
-
-Accepted.
-
-Reason:
-
-- CLI is simple;
-- CLI is testable;
-- CLI works with every agent;
-- MCP wraps stable CLI behavior without becoming the storage layer.
-
-Tradeoff:
-
-- the project maintains a small protocol wrapper instead of taking on a larger SDK dependency in the base install.
-
-### Decision 10: External connectors are not default
-
-Accepted.
-
-Reason:
-
-- avoids OAuth complexity;
-- avoids accidental data exposure;
-- keeps first setup local;
-- reduces prompt-injection and confused-deputy risk.
-
-Tradeoff:
-
-- users must manually import from external systems at first.
+- source records act as evidence entities;
+- maintained pages cite those sources;
+- relationship assertions can cite exact evidence;
+- proposal records describe intended transformations;
+- Git commits and apply-log entries record accepted transformations.
+
+This mapping supports traceability but does not provide complete PROV conformance.
+A formal provenance export would need explicit activity and agent records for each transformation.
+
+## Implementation traceability
+
+The following table maps architectural statements to the current implementation.
+
+| Capability | Implementation evidence | Verification coverage |
+| --- | --- | --- |
+| Vault scaffold and separate Git root | [`scaffold.py`](src/memory_store/scaffold.py), [`gitops.py`](src/memory_store/gitops.py) | [`test_memory_store.py`](tests/test_memory_store.py) |
+| Configuration subset and defaults | [`config.py`](src/memory_store/config.py), [`memory.yaml`](src/memory_store/memory_template/default/memory.yaml) | Configuration and scaffold tests. |
+| Frontmatter, scope, sources, links, and staged-file validation | [`validate.py`](src/memory_store/validate.py), [`markdown.py`](src/memory_store/markdown.py) | Validation and patch tests. |
+| Path and secret-pattern guards | [`security.py`](src/memory_store/security.py) | Denied-read, traversal, and secret tests. |
+| Source normalization and registry writes | [`ingestion.py`](src/memory_store/ingestion.py) | Text, CSV, transcript, and PDF ingestion tests. |
+| Proposal creation, staleness checks, apply, commits, and log append | [`patches.py`](src/memory_store/patches.py) | Patch workflow, dirty-tree, rollback, and scope tests. |
+| Cross-process lock domains and retryable timeout | [`locking.py`](src/memory_store/locking.py) | Concurrency and lock tests. |
+| SQLite catalog, FTS5, links, aliases, and relationship facts | [`indexer.py`](src/memory_store/indexer.py) | Index, link, and retrieval tests. |
+| Exact, lexical, semantic, temporal, and fused retrieval | [`retrieval.py`](src/memory_store/retrieval.py) | Retrieval, source-snippet, filter, and temporal tests. |
+| Embedding providers and generated vector index | [`vectors.py`](src/memory_store/vectors.py) | Local-hash, sqlite-vec, provider, and opt-in tests. |
+| Relationship schema and normalization | [`relationships.py`](src/memory_store/relationships.py) | Relationship proposal and graph tests. |
+| Relationship coverage audit and schema upgrade proposal | [`relationship_audit.py`](src/memory_store/relationship_audit.py), [`schema_upgrades.py`](src/memory_store/schema_upgrades.py) | Relationship audit tests. |
+| Candidate-only model extraction | [`extraction.py`](src/memory_store/extraction.py) | Extraction policy, resolution, and MCP contract tests. |
+| Memory graph, projections, Kuzu, and exports | [`graph.py`](src/memory_store/graph.py) | Graph query, export, lint, and backend tests. |
+| Tree-sitter code graph | [`code_graph.py`](src/memory_store/code_graph.py) | Language, resolution, and cross-layer graph tests. |
+| Retrieval suite metrics | [`evaluation.py`](src/memory_store/evaluation.py) | Evaluation schema and metric tests. |
+| MCP profiles, transports, approval, and protocol negotiation | [`mcp_server.py`](src/memory_store/mcp_server.py) | [`test_mcp_protocol_contract.py`](tests/test_mcp_protocol_contract.py) and MCP tests. |
+| Operation progress events | [`observability.py`](src/memory_store/observability.py) | Progress and MCP streaming tests. |
+
+Tests verify expected behavior for controlled cases.
+Security, input correctness, and performance require separate validation for the deployed threat model, data, and vault size.
+
+## Operational interpretation
+
+The following statements define the verified operational scope:
+
+- Markdown and frontmatter are the durable application records.
+- The parser accepts the documented configuration subset.
+- Raw-source protection is an application policy.
+- Source links provide traceability, while reviewers judge truth and relevance.
+- Git provides local review and recovery history.
+- A separate copy provides backup redundancy.
+- Vault separation scopes application reads, indexes, proposals, and servers.
+- Operating-system controls provide process and user isolation.
+- SQLite FTS5 is the default retrieval engine.
+- Vector, graph, code-graph, and model extraction features require explicit enablement.
+- Remote providers can receive memory text after their policy gates permit the request.
+- Generated indexes can be rebuilt from durable vault files and configured code sources.
+- Retrieval quality depends on the vault, query set, configuration, and selected models.
+- MCP compatibility is limited to the protocol versions advertised by the server.
+- Kuzu remains an optional pinned backend with an archived upstream repository.
+
+## Primary references
+
+### Formats and local storage
+
+- [CommonMark 0.31.2 specification](https://spec.commonmark.org/0.31.2/)
+- [YAML 1.2.2 specification](https://yaml.org/spec/1.2.2/)
+- [SQLite FTS5 extension](https://www.sqlite.org/fts5.html)
+- [SQLite serverless architecture](https://sqlite.org/serverless.html)
+- [Obsidian data storage](https://obsidian.md/help/data-storage)
+- [Obsidian backup](https://obsidian.md/help/backup)
+
+### Versioning and provenance
+
+- [Git diff](https://git-scm.com/docs/git-diff.html)
+- [Git revert](https://git-scm.com/docs/git-revert.html)
+- [Git worktree](https://git-scm.com/docs/git-worktree.html)
+- [Git hooks](https://git-scm.com/docs/githooks)
+- [Git history rewriting](https://git-scm.com/book/en/v2/Git-Tools-Rewriting-History)
+- [W3C PROV Data Model](https://www.w3.org/TR/prov-dm/)
+- [W3C PROV-O](https://www.w3.org/TR/prov-o/)
+
+### Retrieval and memory architecture
+
+- [Sentence-BERT](https://arxiv.org/abs/1908.10084)
+- [Reciprocal Rank Fusion](https://doi.org/10.1145/1571941.1572114)
+- [BEIR](https://arxiv.org/abs/2104.08663)
+- [Lost in the Middle](https://arxiv.org/abs/2307.03172)
+- [Local-first software](https://doi.org/10.1145/3359591.3359737)
+- [LLM Wiki](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f)
+- [MemGPT](https://arxiv.org/abs/2310.08560)
+- [Letta context hierarchy](https://docs.letta.com/v1-sdk/memory/context-hierarchy)
+- [LangMem conceptual guide](https://langchain-ai.github.io/langmem/concepts/conceptual_guide/)
+- [Mem0 memory types](https://docs.mem0.ai/core-concepts/memory-types)
+- [Mem0 open-source REST API](https://docs.mem0.ai/open-source/features/rest-api)
+- [GraphRAG](https://arxiv.org/abs/2404.16130)
+- [Graphiti overview](https://help.getzep.com/graphiti/getting-started/overview)
+- [Zep facts](https://help.getzep.com/facts)
+- [Kuzu repository status](https://github.com/kuzudb/kuzu)
+
+### Protocol and security
+
+- [Current Model Context Protocol specification](https://modelcontextprotocol.io/specification/latest)
+- [MCP 2025-11-25 transport specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports)
+- [MCP security guidance](https://modelcontextprotocol.io/docs/tutorials/security/security_best_practices)
+- [OWASP Authorization Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/Authorization_Cheat_Sheet.html)
+- [OWASP MCP Security Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/MCP_Security_Cheat_Sheet.html)
+- [OWASP RAG Security Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/RAG_Security_Cheat_Sheet.html)
+- [OWASP LLM Prompt Injection Prevention Cheat Sheet](https://cheatsheetseries.owasp.org/cheatsheets/LLM_Prompt_Injection_Prevention_Cheat_Sheet.html)

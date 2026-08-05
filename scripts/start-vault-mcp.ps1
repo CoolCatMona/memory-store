@@ -10,14 +10,17 @@ param(
 $ErrorActionPreference = "Stop"
 
 function Show-Usage {
-    Write-Host "Start the Memory Store MCP server for a local vault."
+    Write-Host "Start the Memory Store localhost HTTP MCP server for one vault."
     Write-Host ""
     Write-Host "Usage:"
     Write-Host "  .\scripts\start-vault-mcp.ps1 -Vault <vault-path>"
     Write-Host ""
     Write-Host "Optional:"
     Write-Host "  Set MEMORY_VAULT in your shell or repo .env, then run without -Vault."
+    Write-Host "  Use -Port to select another localhost port."
+    Write-Host "  Use -LogFile to select another operational log path."
     Write-Host "  Use -Foreground when you want the server to stay attached to this terminal."
+    Write-Host "  This helper does not enable a non-loopback bind."
 }
 
 function Import-LocalEnv {

@@ -1,4 +1,0 @@
-graph:
-  enabled: true
-  backend: json
-  output: .generated/indexes/graph.json

@@ -89,7 +89,7 @@ def search(
         as_of: Optional ISO date used to rank relationship assertions by their
             visible validity interval.
         explain: Whether to include a metadata-only retrieval explanation.
-        progress: Optional metadata-only progress callback.
+        progress: Optional operation progress callback.
         operation_id: Optional correlation identifier.
 
     Returns:

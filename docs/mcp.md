@@ -1,282 +1,199 @@
-# MCP Setup
+# MCP integration
 
-MCP is optional. The `mem` CLI works without it, and the vault remains plain Markdown plus Git either way.
+Memory Store includes a [Model Context Protocol](https://modelcontextprotocol.io/) server. It exposes vault operations as MCP tools, resources, and prompts.
 
-Use MCP when an agent supports local MCP servers and you want structured memory tools instead of shelling out to `mem search` and `mem read`.
+The MCP server and the `mem` CLI use the same vault configuration. Both paths use the same validation, proposal, apply, and retrieval code.
 
-Generated MCP configs run `mem` from PATH. Install the CLI first from the `memory-store` checkout with `uv tool install ".[all-local]"`. Setup generates the `standard` tool profile, which is also the server default, and sets `MEMORY_LOCAL_ONLY=1` so SentenceTransformers uses only an already cached model.
+Generated agent configurations use the `standard` tool profile. They also set `MEMORY_LOCAL_ONLY=1` for cache-only SentenceTransformers model loading.
 
-`memory_search` accepts the same search modes as the CLI. Its default result count, hard limit, and returned snippet budget come from `memory.yaml`. If vector search is enabled for the vault, MCP search can use `hybrid`, `semantic`, or `vector` retrieval. Hybrid mode uses reciprocal rank fusion. Graph tools appear in tool discovery only when graph indexing is enabled for the vault; a running server notices that configuration change without a restart.
+## Architecture and scope
 
-The MCP server is vault-scoped, not project-scoped. In normal use, the agent starts `mem mcp serve` from its own MCP configuration and passes an explicit vault path. The current working directory should not matter.
+Each server process receives one vault root and one vault scope. The scope argument must match `vault.scope` in `memory.yaml`.
 
-## Multiple Agents
+The server resolves its vault root to an absolute path. Reads reject absolute paths, parent traversal, and configured denied path prefixes.
 
-Several agent sessions can use one vault safely, including separate stdio MCP processes. Memory Store coordinates them with cross-process locks under `.generated/locks/`:
+The operating-system account still controls filesystem access. The vault boundary adds application checks within that account.
 
-- proposal creation is short and independently queued;
-- approved Markdown and Git writes run one at a time;
-- catalog, vector, graph, and Obsidian rebuilds do not run across active readers of the same generated layer;
-- new proposals record hashes for their target files, so apply rejects a proposal only when one of those targets changed after review;
-- structured evidence proposals do not rewrite the shared source registry. Apply registers the approved raw source as a serialized mechanical step.
+`memory_read` and `memory://page/<path>` accept any readable file below the vault root. Add sensitive prefixes to `access.denied_paths`.
 
-Existing vaults need no migration. Older append-only source-registry proposal sections are recognized and applied through the same mechanical step.
+The default template denies `private`, `credentials`, and `restricted`. Add `.env` or other local files when the vault contains them.
 
-The default lock wait is 300 seconds. A timeout returns `vault_busy` with `retryable: true` and best-effort holder metadata. Wait briefly and retry; do not delete lock files. Lock files are coordination metadata, not durable memory.
+Search also removes paths in `access.excluded_from_index`. Keep denied paths in both access lists to prevent indexing and direct reads.
 
-Applying on the current branch is the default. Do not use `--branch` or MCP `create_branch: true` when several agents share one worktree. Branch switching changes the shared worktree for every process. Use branch mode only with a dedicated Git worktree.
+MCP distinguishes tools, resources, and prompts. The protocol specifications define their client and server roles:
 
-Independent proposals can apply in either order. Two proposals for the same page remain a real content conflict: after the first applies, the second returns `stale_patch_targets` and must be regenerated from the current page. `--skip-dirty-check` does not bypass this stale-target check.
+- [Tools](https://modelcontextprotocol.io/specification/2025-11-25/server/tools) are model-controlled operations with JSON schemas.
+- [Resources](https://modelcontextprotocol.io/specification/2025-11-25/server/resources) are application-controlled context objects.
+- [Prompts](https://modelcontextprotocol.io/specification/2025-11-25/server/prompts) are user-controlled message templates.
 
-For many long-running clients, one localhost HTTP server is the simplest broker because all clients share one process and model cache. Stdio remains supported and uses the same cross-process locks. The HTTP process must be started and supervised separately; generated agent configs currently use stdio.
+MCP tool annotations are usage hints. Memory Store uses `readOnlyHint` to mean that durable Markdown does not change.
 
-## Manual Server Run
+Some such calls can refresh `.generated/` indexes. `memory_status` can also refresh the generated validation report.
 
-Most users do not run the stdio server by hand. The agent launches it from generated config. If you do run it manually for testing, pass the vault path explicitly:
+## Install and generate configuration
 
-```sh
-mem mcp serve --vault <vault-path> --transport stdio --tool-profile standard
-```
-
-Press Ctrl+C to stop a manual stdio server. The server logs `state="STARTED"` on launch and `state="STOPPED" reason="ctrl_c"` on a Ctrl+C shutdown.
-
-Omit `--scope` for manual runs. The server reads the vault scope from `memory.yaml`. If you pass `--scope`, it must exactly match the vault scope.
-
-The default transport is local `stdio`. A localhost HTTP transport is also available for clients that can connect to an MCP URL:
+Run this command from the Memory Store checkout:
 
 ```sh
-mem mcp serve --vault <vault-path> --transport http --host 127.0.0.1 --port 8765 --tool-profile standard
+uv tool install ".[all-local]"
 ```
 
-The HTTP endpoint is:
+Generate an integration with an explicit vault path:
+
+```sh
+mem setup agent codex --mode mcp --scope user --vault <vault>
+```
+
+Use `--dry-run --verbose` to inspect each planned file before setup writes it:
+
+```sh
+mem setup agent codex --mode mcp --scope user --vault <vault> --dry-run --verbose
+```
+
+### User setup
+
+User setup lets an agent start outside the vault directory. Generated server identifiers include the configured vault scope.
+
+| Agent | Command target | Generated files |
+|---|---|---|
+| Codex | `codex` | `~/.codex/config.toml` and `~/.codex/AGENTS.md` |
+| Claude Code | `claude` | `~/.claude.json` and `~/.claude/CLAUDE.md` |
+| OpenCode | `opencode` | `~/.config/opencode/opencode.json` |
+| Pi adapter | `pi` | `~/.config/mcp/mcp.json` and `~/.pi/README.md` |
+
+Use this command form:
+
+```sh
+mem setup agent <agent> --mode mcp --scope user --vault <vault>
+```
+
+Pi also accepts `--mode mcp-adapter`.
+
+### Project setup
+
+Project setup writes integration files into the vault. Start the agent from the vault when you use this scope.
+
+| Agent | Generated files |
+|---|---|
+| Codex | `.codex/config.toml` and `AGENTS.md` |
+| Claude Code | `.mcp.json`, `CLAUDE.md`, and `AGENTS.md` |
+| OpenCode | `opencode.jsonc` and `AGENTS.md` |
+| Pi adapter | `.pi/mcp.json`, `.pi/README.md`, and `AGENTS.md` |
+
+Use this command form:
+
+```sh
+mem setup agent <agent> --mode mcp --scope project --vault <vault>
+```
+
+### Generated server command
+
+Generated configurations run this command:
+
+```sh
+mem mcp serve --vault <vault> --scope <scope> \
+  --tool-profile standard --log-file <vault>/.generated/mcp.log
+```
+
+They use an absolute vault path. The current working directory does not select the vault.
+
+`MEMORY_LOCAL_ONLY=1` applies only to the SentenceTransformers provider. It requires the selected model in the local cache.
+
+Install the default model before a cache-only server uses vector search:
+
+```sh
+mem vector model install BAAI/bge-small-en-v1.5
+```
+
+Endpoint embedders have their own remote policy. See [Vector index](indexes.md#vector-index) before you configure one.
+
+### Configuration merge behavior
+
+Setup places managed markers around Markdown and TOML blocks. A later setup run replaces the matching managed block.
+
+JSON and JSONC files use a recursive merge. Object fields merge, and unique list items append to existing lists.
+
+Review the dry run when an MCP server entry already exists. Remove stale command arguments before setup merges the generated arguments.
+
+When setup changes a JSONC file, it writes formatted JSON. This operation removes JSONC comments and trailing commas.
+
+`--force` permits replacement of an invalid JSON or JSONC file. It does not replace unrelated valid object fields.
+
+## stdio transport
+
+Stdio is the default transport. The MCP client starts the server as a child process.
+
+```sh
+mem mcp serve --vault <vault> --transport stdio --tool-profile standard
+```
+
+The server reads JSON-RPC messages from standard input. It reserves standard output for JSON-RPC responses and notifications.
+
+Lifecycle and error messages use standard error. The [MCP transport specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#stdio) defines this separation.
+
+Use Ctrl+C to stop a manually started server.
+
+## HTTP transport
+
+The HTTP transport serves one endpoint:
+
+```sh
+mem mcp serve --vault <vault> --transport http \
+  --host 127.0.0.1 --port 8765 --tool-profile standard
+```
 
 ```text
 http://127.0.0.1:8765/mcp
 ```
 
-HTTP is a separate opt-in because it opens a local listener. Keep the default localhost bind unless you have a specific reason to expose it.
+Each `POST /mcp` request contains one JSON-RPC message. JSON-RPC batch arrays receive an invalid-request response.
 
-## Tool Profiles
+Notifications and client responses receive HTTP 202. Normal requests receive one JSON response.
 
-| Profile | Tools | Use when |
-|---|---|---|
-| `minimal` | Core search/read tools plus note, single-relationship, bulk-relationship, and advanced patch proposals | Lowest context overhead. |
-| `standard` | Minimal plus related/recent/source reads, patch validation, relationship extraction when enabled, and read-only graph tools when graph is enabled | Generated and default safe profile. Supports proposals and review, but not apply. |
-| `full` | Standard plus approved patch apply, audit, index checks, retrieval evaluation, and graph check/rebuild/lint | Maintenance profile. |
-| `proxy` | `memory` | The MCP client handles one compact tool better than many tools. |
+A request with `_meta.progressToken` receives request-local SSE events on its POST response. `GET /mcp` returns HTTP 405.
 
-`memory_propose_note` is the normal durable write tool in every direct profile. `memory_propose_patch` is the advanced path for callers that need to author an exact multi-file diff. `memory_apply_patch` is only in the `full` profile; it requires an approval argument exactly equal to `APPLY <patch-id>` and validates immediately before applying.
+This behavior follows the [Streamable HTTP transport](https://modelcontextprotocol.io/specification/2025-11-25/basic/transports#streamable-http). That specification permits HTTP 405 for unsupported GET streams.
 
-## Agent Setup
+The server supports these protocol revisions:
 
-Pass `--vault <vault-path>` so generated config points at the memory vault directly. The agent can then be started from any project directory.
+- `2024-11-05`
+- `2025-03-26`
+- `2025-06-18`
+- `2025-11-25`
 
-### User/Global Setup
+The official MCP site lists `2026-07-28` as its latest revision. Memory Store
+does not advertise that revision. A client that requires it needs a server
+update. See the [current MCP specification](https://modelcontextprotocol.io/specification/latest).
 
-Use this when you want an agent working in any project directory to access a memory vault stored elsewhere on the filesystem. This is the recommended setup.
+Any supplied `Accept` header must permit `application/json` and `text/event-stream`.
 
-| Agent | Command | Generated MCP config | Server id |
-|---|---|---|---|
-| Codex | `mem setup agent codex --mode mcp --scope user --vault <vault>` | `~/.codex/config.toml` plus `~/.codex/AGENTS.md` | `local_memory_<vault-scope>` |
-| Claude Code | `mem setup agent claude --mode mcp --scope user --vault <vault>` | `~/.claude.json` plus `~/.claude/CLAUDE.md` | `local-memory-<vault-scope>` |
-| OpenCode | `mem setup agent opencode --mode mcp --scope user --vault <vault>` | `~/.config/opencode/opencode.json` | `local-memory-<vault-scope>` |
-| Pi adapter | `mem setup agent pi --mode mcp-adapter --scope user --vault <vault>` | `~/.config/mcp/mcp.json` plus `~/.pi/README.md` | `local-memory-<vault-scope>` |
+The server also requires both media types for initialize revisions after `2024-11-05` and requests with a protocol-version header.
 
-Use `--verbose` to see each file as it is checked, created, updated, or skipped.
+An explicit `MCP-Protocol-Version` must match a supported revision. When the header is absent, HTTP processing uses `2025-03-26`.
 
-### Project Setup
+The default request-body limit is 1 MiB. The server accepts browser `Origin` headers only for loopback origins.
 
-Use this only when you want the integration files to live in the vault itself, or when the vault is also the project where the agent starts. It is not the recommended setup for a memory vault stored elsewhere on the filesystem.
+The default bind address is `127.0.0.1`. A non-loopback bind requires both `--allow-remote-bind` and a bearer token.
 
-| Agent | Command | Generated MCP config | Server id |
-|---|---|---|---|
-| Codex | `mem setup agent codex --mode mcp --scope project` | `.codex/config.toml` | `local_memory` |
-| Claude Code | `mem setup agent claude --mode mcp --scope project` | `.mcp.json` plus `CLAUDE.md` | `local-memory` |
-| OpenCode | `mem setup agent opencode --mode mcp --scope project` | `opencode.jsonc` | `local-memory` |
-| Pi adapter | `mem setup agent pi --mode mcp-adapter --scope project` | `.pi/mcp.json` | `local-memory` |
+Set the token through `MEMORY_STORE_MCP_TOKEN`, or select another variable with `--auth-token-env`.
 
-Generated configs use the vault path and the vault scope from `memory.yaml`, select the `standard` profile, and enable cache-only model loading with `MEMORY_LOCAL_ONLY=1`. User/global setup writes absolute vault paths. Setup appends managed Markdown/TOML blocks and merges JSON config so existing unrelated content is preserved.
+PowerShell example:
 
-Generated MCP configs also append metadata-only logs to:
-
-```text
-<vault>/.generated/mcp.log
+```powershell
+$env:MEMORY_STORE_MCP_TOKEN = "choose-a-token"
+mem mcp serve --vault <vault> --transport http --host 127.0.0.1 --port 8765
 ```
 
-The log records server start/stop, tool calls, errors, and write-like operations such as patch proposals and graph rebuilds. It does not record raw search text, page contents, or patch diffs.
+Non-loopback example:
 
-Set `--log-level debug` for metadata-only phase events. Tool events include an operation id, sanitized request correlation, outcome, and elapsed time. Increasing verbosity does not enable memory-content logging.
-
-For stdio MCP, stdout is reserved for JSON-RPC messages. Human-readable lifecycle logs go to stderr and, when configured, the log file.
-
-When a client supplies `_meta.progressToken`, the server sends standard `notifications/progress` messages. Stdio clients receive JSON-RPC notifications before the final response. Streamable HTTP clients receive request-local SSE events on the `POST` response. Clients that do not request progress keep the existing response behavior.
-
-`memory_search` accepts `"explain": true` for freshness, candidate counts, ranking strategy, and a content-free timeline. The full-profile `memory_apply_patch` and `memory_graph_rebuild` tools accept the same flag for their operation timelines.
-
-## Verify MCP Setup
-
-Run:
-
-```sh
-mem doctor --agent codex
-mem doctor --agent claude
-mem doctor --agent opencode
-mem doctor --agent pi
+```powershell
+$env:MEMORY_STORE_MCP_TOKEN = "choose-a-token"
+mem mcp serve --vault <vault> --transport http --host 0.0.0.0 --allow-remote-bind
 ```
 
-For user/global setup, include `--scope user` and the vault path:
+Bearer authentication controls access. Use a TLS reverse proxy when HTTP traffic leaves the host.
 
-```sh
-mem doctor --vault <vault> --agent codex --scope user
-```
-
-For user/global setup, start the agent from any project folder and confirm the expected MCP server appears in that agent's tool list.
-
-For project-local setup, start the agent from the vault folder.
-
-If the agent reports a scope mismatch, remove the manual `--scope` value or update it to match `memory.yaml`.
-
-## Graph Tools
-
-Graph tools are read-only except `memory_graph_rebuild`, which only regenerates disposable `.generated/` artifacts.
-
-Enable graph queries before using these tools:
-
-```sh
-mem graph enable --vault <vault>
-mem graph rebuild --vault <vault>
-```
-
-Available MCP tools:
-
-- `memory_graph_search` finds memory pages, repositories, source files, and qualified code symbols.
-- `memory_graph_related` returns nearby nodes for a page path, document id, code entity, owner, or alias node.
-- `memory_graph_path` returns a shortest path between two graph nodes.
-- `memory_graph_relationships` lists explicit assertions and projected ids for legacy entries.
-- `memory_graph_relationship` reads one assertion by stable id.
-- `memory_graph_propose_relationship` proposes an add, update, or supersession without applying it.
-- `memory_graph_propose_relationships` creates one patch for several reviewed assertions.
-- `memory_graph_check` checks generated graph artifacts in the `full` profile.
-- `memory_graph_rebuild` rebuilds generated graph artifacts in the `full` profile.
-- `memory_graph_lint` reports likely duplicate entities and relationship warnings in the `full` profile.
-
-`memory_graph_search`, `memory_graph_related`, and `memory_graph_path` accept an optional `layer` of `memory`, `code`, or `all`. When omitted, they use `retrieval.graph.default_layer` from `memory.yaml`, which defaults to `memory` for a readable vault-focused view.
-
-Graph tools stay within the configured vault and use the same generated graph data as the CLI.
-
-The built-in JSON backend needs no optional dependency. To select the optional embedded Kuzu query backend, install the extra and enable it before rebuilding:
-
-```sh
-uv tool install ".[graph-db]" --force
-mem graph enable --vault <vault> --backend kuzu
-mem graph rebuild --vault <vault>
-mem graph check --vault <vault>
-```
-
-Both backends are disposable local indexes over Markdown.
-
-### Optional Relationship Extraction
-
-When `extraction.enabled: true`, the standard and full profiles also expose `memory_graph_extract_relationships`. It reads one vault-local raw source and returns resolved, unresolved, conflicting, and duplicate candidates. It may call the configured model endpoint, so its MCP annotation has `openWorldHint: true`; local Ollama remains the default.
-
-Extraction does not create a patch. After review, pass resolved candidate objects to `memory_graph_propose_relationships`. This separation prevents a model call from silently writing memory. Remote extraction requires the vault and environment opt-ins documented in [Security](security.md#relationship-extraction).
-
-## Durable Write Proposals
-
-Use `memory_propose_note` for a normal write. It accepts a title, page type, Markdown content, optional existing vault-local sources, and optional session evidence. The tool creates schema-complete frontmatter, proposes a raw evidence page when needed, builds the unified diff, and validates the proposal before returning its patch id.
-
-Example arguments:
-
-```json
-{
-  "title": "Use phased rollout",
-  "memory_type": "decision",
-  "content": "Adopt a phased rollout for the onboarding change.",
-  "evidence": "The planning review approved a phased rollout.",
-  "owners": ["Platform team"],
-  "relationships": [
-    {
-      "predicate": "DEPENDS_ON",
-      "target": "wiki/projects/onboarding.md",
-      "statement": "The rollout depends on the onboarding project plan.",
-      "confidence": "high",
-      "valid_from": "2026-07-21"
-    }
-  ]
-}
-```
-
-When a detailed relationship has a statement but no `evidence` path, the session evidence above is stored under `raw/imports/` and attached to that new relationship. Use an explicit `evidence` value only when a different vault-local raw source supports the fact.
-
-Each relationship target must be an existing vault page or its frontmatter id.
-
-Use `memory_propose_patch` only for advanced changes that require a caller-authored unified diff or Codex `apply_patch` block. Neither proposal tool changes durable files.
-
-## Patch Application
-
-`memory_apply_patch` is available only in the `full` profile. It is intentionally gated:
-
-- the tool call must include an approval phrase such as `APPLY <patch-id>`;
-- the server validates the patch immediately before applying it;
-- the user must explicitly approve the action in the agent client.
-
-Example tool arguments:
-
-```json
-{
-  "patch_id": "patch_2026_06_28_example",
-  "approval": "APPLY patch_2026_06_28_example",
-  "skip_dirty_check": false
-}
-```
-
-The CLI path remains available:
-
-```sh
-mem propose-note --vault <vault> --title "Use phased rollout" --type decision --content "Adopt a phased rollout." --evidence "The planning review approved the rollout." --owner "Platform team"
-mem validate-patch <patch-id> --vault <vault>
-mem apply-patch <patch-id> --vault <vault>
-```
-
-Both MCP and CLI apply paths require explicit approval. A successful apply refreshes the catalog and every enabled vector and graph layer.
-
-Current-branch apply is the safe default for a shared vault. `no_branch` remains accepted by MCP for older clients. To opt into a review branch in a dedicated worktree, pass `--branch` to the CLI or `"create_branch": true` to MCP.
-
-Use `skip_dirty_check` only after reviewing unrelated dirty tracked files in the vault. The server still validates the patch and Git can still reject target-file conflicts.
-
-## HTTP Transport
-
-The HTTP transport implements the current MCP JSON-RPC Streamable HTTP contract. `initialize` negotiates a supported client protocol revision and falls back to the latest supported revision when necessary. Modern requests send `Accept: application/json, text/event-stream`; requests after initialization also send the negotiated `MCP-Protocol-Version` header. Successful request messages normally return JSON. A request with a progress token receives request-local SSE progress events and then its final JSON-RPC result. Notifications return HTTP 202. `GET /mcp` returns 405 because the server does not provide a long-lived SSE stream.
-
-Run it with:
-
-```sh
-mem mcp serve --vault <vault-path> --transport http --host 127.0.0.1 --port 8765 --log-file <vault-path>/.generated/mcp.log
-```
-
-The HTTP boundary remains local and authenticated when configured. By default:
-
-- the server binds to `127.0.0.1`;
-- non-loopback binding is rejected;
-- request bodies are capped at 1 MiB;
-- browser `Origin` headers must be loopback;
-- bearer auth is enforced when `MEMORY_STORE_MCP_TOKEN` is set.
-
-For a token-protected local server:
-
-```sh
-MEMORY_STORE_MCP_TOKEN="choose-a-local-token" mem mcp serve --vault <vault-path> --transport http --port 8765
-```
-
-For a non-loopback bind, you must opt in and provide bearer auth:
-
-```sh
-MEMORY_STORE_MCP_TOKEN="choose-a-local-token" mem mcp serve --vault <vault-path> --transport http --host 0.0.0.0 --allow-remote-bind
-```
-
-Only do that on a trusted network. Most users should keep HTTP on localhost or use stdio.
-
-Example URL-style MCP config:
+Example URL-style client configuration:
 
 ```json
 {
@@ -284,16 +201,249 @@ Example URL-style MCP config:
     "local-memory-http": {
       "url": "http://127.0.0.1:8765/mcp",
       "headers": {
-        "Authorization": "Bearer ${MEMORY_STORE_MCP_TOKEN}"
+        "Authorization": "Bearer <token>"
       }
     }
   }
 }
 ```
 
-If you are not using a token, omit the `headers` block.
+Replace `<token>` with the server bearer token through the client's supported
+secret configuration. Client interpolation syntax varies.
 
-## Current Limits
+Remove the `headers` object when the local server has no token.
 
-- The server emits request-scoped progress notifications when the client supplies a progress token. It does not provide a long-lived `GET` SSE stream.
-- Patch application is limited to the `full` profile and requires an exact approval phrase.
+## Tool profiles
+
+Profiles control tool discovery. The server reloads `memory.yaml` each time it builds the enabled tool list.
+
+### `minimal`
+
+The minimal profile exposes these tools:
+
+- `memory_status`
+- `memory_search`
+- `memory_read`
+- `memory_propose_note`
+- `memory_graph_propose_relationship`
+- `memory_graph_propose_relationships`
+- `memory_propose_patch`
+
+Relationship proposal tools edit proposal files. They do not require a generated graph.
+
+### `standard`
+
+The standard profile includes every minimal tool. It adds these tools:
+
+- `memory_related`
+- `memory_recent`
+- `memory_sources`
+- `memory_graph_search`
+- `memory_graph_related`
+- `memory_graph_subgraph`
+- `memory_graph_path`
+- `memory_graph_relationships`
+- `memory_graph_relationship`
+- `memory_graph_relationship_audit`
+- `memory_graph_extract_relationships`
+- `memory_validate_patch`
+
+Graph search, traversal, and relationship-read tools appear after `retrieval.enable_graph` becomes `true`.
+
+`memory_graph_relationship_audit` remains available without graph indexing. It reads Markdown relationship metadata directly.
+
+`memory_graph_extract_relationships` appears after `extraction.enabled` becomes `true`.
+
+### `full`
+
+The full profile includes every standard tool. It adds these tools:
+
+- `memory_graph_check`
+- `memory_graph_rebuild`
+- `memory_graph_lint`
+- `memory_apply_patch`
+- `memory_audit`
+- `memory_index_check`
+- `memory_retrieval_evaluate`
+
+The three graph maintenance tools appear only when graph indexing is enabled.
+
+### `proxy`
+
+The proxy profile exposes one `memory` tool. Its `action` value selects one of these operations:
+
+- `status`
+- `search`
+- `read`
+- `propose_note`
+- `propose_patch`
+- `validate_patch`
+
+### Operation effects
+
+| Effect | Operations |
+|---|---|
+| Read durable files | read, apply-log resource, recent-log tool, source registry, relationship audit |
+| Inspect configuration or generated state | status, index check, graph check, lint |
+| Refresh catalog or vector state | search, related, explicit catalog or vector rebuild |
+| Refresh graph state | graph queries and explicit graph rebuild |
+| Change proposal state | note proposals, relationship proposals, patch proposals, patch validation |
+| Call a configured model endpoint | relationship extraction |
+| Change durable memory | patch apply |
+
+Search can rebuild a stale catalog or enabled vector index. Graph queries can rebuild a stale graph.
+
+Patch validation normalizes proposal files and updates validation metadata. It does not apply the proposed durable changes.
+
+The full-profile evaluator can write a report when its input requests an output path. Reports must remain below `.generated/reports/`.
+
+## Resources
+
+The server lists four static resources:
+
+| URI | File |
+|---|---|
+| `memory://policy` | `MEMORY_POLICY.md` |
+| `memory://index` | `index.md` |
+| `memory://log/recent` | `log.md` |
+| `memory://schema/frontmatter` | `.memory/schema/frontmatter.schema.json` |
+
+Despite its URI, `memory://log/recent` returns the complete `log.md` file. The
+`memory_recent` tool returns the last 80 lines.
+
+`memory://page/<path>` reads a vault-relative path on request. It returns a JSON object with `path`, `frontmatter`, and `body`.
+
+The dynamic page URI uses the same root and denied-path checks as `memory_read`.
+
+## Prompts
+
+The server lists these prompt templates:
+
+- `memory-query`
+- `memory-ingest-source`
+- `memory-propose-update`
+- `memory-review-patch`
+- `memory-lint`
+
+Clients can list and request these prompts through standard MCP prompt methods.
+
+## Progress notifications
+
+The server sends progress only when the client supplies `_meta.progressToken`. It sends an initial event, operation events, and a final event.
+
+Stdio sends `notifications/progress` before the final tool response. HTTP sends the same notifications as request-local SSE events.
+
+See the [MCP progress specification](https://modelcontextprotocol.io/specification/2025-11-25/basic/utilities/progress) for token and notification requirements.
+
+`memory_search` accepts `"explain": true`. The result then includes freshness checks, candidate counts, selected signals, and a content-free timeline.
+
+`memory_apply_patch` and `memory_graph_rebuild` also accept `"explain": true` in the full profile.
+
+## Proposals and durable apply
+
+`memory_propose_note` creates a schema-complete note proposal. It can also create a raw session-evidence page within the same proposal.
+
+`memory_propose_patch` accepts a unified Git diff or a Codex `apply_patch` block. Put the reason for the change in `rationale.md`.
+
+Proposal tools write proposal state below `inbox/proposed-patches/`. They do not change the proposed target pages.
+
+`memory_apply_patch` appears only in the full profile. Its approval value must exactly equal `APPLY <patch-id>`.
+
+```json
+{
+  "patch_id": "patch_2026_08_05_example",
+  "approval": "APPLY patch_2026_08_05_example",
+  "skip_dirty_check": false,
+  "create_branch": false
+}
+```
+
+Apply performs these operations:
+
+1. It checks proposal state, target hashes, and unrelated Git changes.
+2. It validates the proposal against a temporary applied tree.
+3. It applies the reviewed diff and validates changed vault files.
+4. It registers approved raw sources through a serialized registry update.
+5. It records the proposal lifecycle and appends `log.md`.
+6. It rebuilds the catalog and each enabled retrieval layer.
+
+In a Git vault, apply creates one content commit and one apply-log commit. The result returns both commit hashes.
+
+An optional index refresh can fail after durable apply succeeds. The result reports such failures in `warnings`.
+
+The template sets `writes.concurrency.create_branch_on_apply: false`. An omitted MCP argument uses that configured value.
+
+Use `create_branch: true` only in a dedicated Git worktree.
+
+Branch mode runs `git checkout -B memory/<patch-id>` from the current commit. This command resets that named branch to the current commit.
+
+`skip_dirty_check` permits unrelated tracked changes. Target-hash checks, proposal validation, and Git conflict checks still apply.
+
+## Concurrent clients
+
+Memory Store uses operating-system file locks below `.generated/locks/`. The lock domains are proposal, write, catalog, vector, graph, and Obsidian.
+
+Operations in one domain run one at a time. Separate domains can run at the same time when an operation does not acquire both.
+
+The default wait is 300 seconds. Configure it with `writes.concurrency.lock_timeout_seconds` from 1 through 3600 seconds.
+
+A timeout returns `vault_busy` with `retryable: true`. It can include the lock name, process ID, operation, and acquisition time.
+
+Wait for the listed operation, and then retry. Keep the lock files because they coordinate active processes.
+
+Proposals record hashes for their target files. Apply returns `stale_patch_targets` when a target changed after proposal creation.
+
+Regenerate that proposal from the current target. Do not overwrite the newer target.
+
+These locks coordinate Memory Store processes that use the same vault. Direct file edits and external database clients operate outside this lock system.
+
+## Local MCP logs
+
+Generated agent configurations append logs to:
+
+```text
+<vault>/.generated/mcp.log
+```
+
+The default logger rotates at 5 MiB and retains three backup files. Rotation is best-effort across separate stdio processes.
+
+Logs include lifecycle events, tool names, operation IDs, sanitized request IDs, outcomes, durations, and result counts.
+
+Some events include vault paths, page paths, node identifiers, relationship identifiers, patch identifiers, and commit hashes.
+
+Logs exclude raw search text, page bodies, evidence text, and patch diffs. Treat paths and identifiers as local sensitive metadata.
+
+Stdio sends the same human-readable events to standard error when logging is enabled. Standard output remains reserved for JSON-RPC.
+
+## Verify the integration
+
+Run the applicable check:
+
+```sh
+mem doctor --vault <vault> --agent codex --scope user
+mem doctor --vault <vault> --agent claude --scope user
+mem doctor --vault <vault> --agent opencode --scope user
+mem doctor --vault <vault> --agent pi --scope user
+```
+
+Use `--scope project` for project setup.
+
+The agent check confirms that expected configuration files exist. Start the client and inspect its discovered tools to verify the complete connection.
+
+Confirm these values when discovery fails:
+
+1. Confirm that the generated command can find `mem` on `PATH`.
+2. Confirm that the configured vault path exists.
+3. Confirm that the command scope equals `vault.scope` in `memory.yaml`.
+4. Confirm that the selected profile contains the required tool.
+5. Confirm that graph or extraction is enabled when that tool requires it.
+6. Read `.generated/mcp.log` for the local error type and operation ID.
+
+## Implementation references
+
+- [MCP server implementation](../src/memory_store/mcp_server.py)
+- [Agent configuration generator](../src/memory_store/setup.py)
+- [Vault path checks](../src/memory_store/security.py)
+- [Cross-process lock implementation](../src/memory_store/locking.py)
+- [MCP protocol contract tests](../tests/test_mcp_protocol_contract.py)
+- [MCP logging tests](../tests/test_mcp_logging.py)

@@ -1,3 +1,3 @@
 # Chats
 
-Imported chat transcripts and chat-derived raw notes.
+Store normalized chat and transcript evidence pages in this folder.

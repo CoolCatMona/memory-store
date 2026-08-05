@@ -1,44 +1,42 @@
-# Generated Indexes
+# Generated retrieval indexes
 
-Generated indexes make retrieval faster and richer, but they are not durable memory. Markdown files and YAML frontmatter remain the source of truth.
+Memory Store derives search indexes from vault Markdown and YAML frontmatter. Markdown remains the durable record for pages, sources, relationships, and review state.
 
-All generated artifacts live under `.generated/` and should stay out of Git. Query paths check source fingerprints and rebuild a missing or stale catalog, vector index, or graph index before searching it. The explicit `check`, `doctor`, and `rebuild` commands remain available for diagnosis and maintenance.
+Generated retrieval files live below `.generated/`. Remove or rebuild them without changing the durable record.
 
-## Upgrade An Existing Vault
+Search and graph query paths compare stored source hashes with the current files. They rebuild a missing, invalid, or stale index before the query.
 
-First follow the [existing-vault upgrade checklist](quickstart.md#upgrade-an-existing-vault)
-to update the tool and agent integrations. An existing vault does not need to
-be scaffolded again. Validate its durable Markdown and rebuild only the enabled
-generated layers:
+Index rebuilds do not run `mem validate` first. Run validation before a rebuild when schema correctness is part of the check.
 
 ```sh
 mem validate --vault <vault>
 mem index rebuild --vault <vault>
-mem vector rebuild --vault <vault>
-mem graph rebuild --vault <vault>
-mem doctor --vault <vault> --offline
+mem index check --vault <vault>
 ```
 
-Skip the vector or graph rebuild when that layer is disabled. Older two-field relationships remain valid and receive deterministic IDs at index time.
+A passing index check confirms artifact structure and source coverage. Vault validation confirms the Markdown schema and policy rules.
 
-Existing pages also remain valid without `relationship_review`. No page rewrite is required for tool compatibility.
+## Retrieval architecture
 
-Before review metadata backfill, create and review the optional schema-only proposal:
+Memory Store separates durable records from three derived retrieval layers:
 
-```sh
-mem graph relationship-audit --vault <vault> \
-  --propose-schema-upgrade --json
-```
+| Layer | Representation | Main query signal | Source authority |
+|---|---|---|---|
+| Catalog | SQLite tables and FTS5 tables | substring, token, metadata, relationship fact, and date | Markdown and frontmatter |
+| Vector | SQLite embeddings with optional `sqlite-vec` table | cosine similarity | Markdown and frontmatter |
+| Graph | JSON property graph with optional Kuzu database | adjacency, path, type, and relationship properties | Markdown, frontmatter, and configured code files |
 
-Apply that proposal only after explicit approval. Then use the [relationship enrichment workflow](relationship-enrichment.md) for one-page reviews.
+This design gives each query method a specific role. Lexical search finds shared terms, vector search finds similar wording, and graph search follows explicit connections.
 
-Use `mem graph relationships --vault <vault> --missing-details --json` to find possible assertion enrichment. Do not invent qualifiers from existing link names.
+The combined search path ranks each signal separately. It then fuses ranked lists instead of comparing unrelated raw scores.
 
-New configuration sections are optional. For example, extraction remains disabled in an older `memory.yaml` until the user runs `mem graph extraction configure`. Rebuilding `.generated/` does not change durable notes, pending proposals, or Git history.
+The catalog uses [SQLite FTS5](https://www.sqlite.org/fts5.html). FTS5 supplies token matching and the BM25 rank used by the implementation.
 
-## Base Search
+Multi-signal search uses Reciprocal Rank Fusion with a rank constant of 60. The method comes from the [original RRF paper](https://cormack.uwaterloo.ca/cormacksigir09-rrf.pdf).
 
-Every vault can use the base SQLite index:
+## Catalog index
+
+The base catalog requires Python and a SQLite build with FTS5:
 
 ```sh
 mem index rebuild --vault <vault>
@@ -46,38 +44,134 @@ mem index check --vault <vault>
 mem search "project decision" --vault <vault> --json
 ```
 
-This creates:
+The rebuild creates:
 
 ```text
 .generated/indexes/catalog.sqlite
 .generated/indexes/backlinks.json
 ```
 
-SQLite full-text search is the default because it is local, embedded, fast, and does not require a model download.
+### Indexed files
 
-## Search Modes
+The catalog reads these Markdown locations:
 
-`mem search` supports:
+- `index.md`
+- `log.md`
+- `wiki/**/*.md`
+- `raw/**/*.md`
 
-| Mode | What it does |
+It skips files named `README.md`. It also skips each configured denied or excluded path prefix.
+
+`access.denied_paths` blocks direct Memory Store reads. `access.excluded_from_index` removes paths from catalog, vector, graph, and search results.
+
+The default template puts the same prefixes in both lists. Keep this alignment when you add a sensitive area.
+
+The indexer reads available frontmatter and body text. Missing values use these index fallbacks:
+
+- `id` uses the vault-relative path.
+- `type` uses `note`.
+- `scope` uses the configured vault scope.
+- `title` uses the Markdown title resolver.
+
+These fallbacks make retrieval possible. They do not make an invalid page pass `mem validate`.
+
+### Catalog data
+
+`catalog.sqlite` stores these record groups:
+
+- document metadata and body text;
+- aliases;
+- resolved, unresolved, and ambiguous links;
+- source-page metadata in the catalog `sources` table;
+- explicit relationship assertions;
+- FTS5 tables for documents and relationship assertions.
+
+Link resolution gives an exact vault path priority. Relative Markdown links resolve from the source page directory.
+
+Bare wiki links resolve by basename and title only when the combined match is unique. Ambiguous and unresolved links remain diagnostic records.
+
+`backlinks.json` contains generated reverse-link data. It can be rebuilt from the indexed Markdown.
+
+## Search modes
+
+`mem search` and `memory_search` accept these modes:
+
+| Mode | Signals used |
 |---|---|
-| `auto` | Exact, full-text, relationship/entity, temporal, and enabled vector signals. |
-| `hybrid` | Lexical, relationship/entity, temporal, and vector rankings combined with reciprocal rank fusion. |
-| `exact` | Title, path, and ID matching. |
-| `full-text`, `fulltext`, `fts`, `lexical` | SQLite FTS matching. |
-| `semantic`, `vector` | Vector-only retrieval. |
+| `exact` | Case-insensitive substring search over title, path, ID, and alias |
+| `full-text`, `fulltext`, `fts`, `lexical` | Exact candidates, document FTS, relationship FTS, and date ranking |
+| `auto` | Full-text signals plus vector results when vector search is enabled |
+| `hybrid` | The same signals as `auto` |
+| `semantic`, `vector` | Vector results only |
 
-Search results include paths, titles, snippets, frontmatter metadata, warnings, source paths, best-effort `source_snippets`, and bounded `matched_facts` when a relationship assertion contributed to the match. Each matched assertion is labeled `kind: structural` or `kind: fact` so a link without a reviewed statement is not mistaken for an evidence-backed claim.
+The `exact` name refers to the selected fields. Its SQL match uses `%query%`, so it also returns substring matches.
 
-Use `--knowledge-only` for normal durable-page recall. This filter keeps cited raw excerpts and removes raw pages from top-level results.
+FTS converts alphanumeric query terms into an `OR` expression. SQLite BM25 orders the matching documents and assertions.
 
-The filter is optional. Existing callers keep the complete indexed corpus when they omit it.
+`auto` and `hybrid` currently select the same signals. When vector search is enabled, their result metadata uses the `hybrid` label.
 
-Hybrid search uses reciprocal rank fusion rather than adding incompatible FTS and cosine scores. Results include lexical, semantic, fact/entity, and temporal rank metadata so the fused order remains inspectable. Relationship facts that are active today are preferred for an ordinary query. Use `--as-of YYYY-MM-DD` for an explicit historical relationship lookup.
+When more than one ranked list has results, search uses RRF. One available list keeps its native ordering.
 
-### Bound Retrieval
+Vector-only modes return a warning and no results when vector search is disabled.
 
-`memory.yaml` controls how much evidence one search returns. The defaults keep normal lookups small enough to read and leave room for the task at hand:
+### Relationship and date signals
+
+Relationship assertions with matching predicates, targets, titles, aliases, or statements can return their source page.
+
+Each returned assertion has `kind: structural` or `kind: fact`. A fact has a non-empty `statement`.
+
+An ordinary query prefers assertions active on the current UTC date. Current status excludes `superseded`, `expired`, and `contradicted` assertions.
+
+Use an explicit date for a dated query:
+
+```sh
+mem search "deployment dependency" --vault <vault> --as-of 2026-08-05 --json
+```
+
+Validity intervals are half-open. `valid_from` includes its date, and `valid_to` excludes its date.
+
+### Result filtering
+
+Search always filters by the configured vault scope. It also removes denied and excluded paths before it returns results.
+
+Metadata filters support `type`, `status`, and `sensitivity`.
+
+`--knowledge-only` selects these page types:
+
+- `concept`
+- `contradiction`
+- `decision`
+- `person`
+- `preference`
+- `project`
+- `question`
+- `summary`
+- `system`
+
+This filter affects top-level results. A selected page can still return bounded excerpts from its cited raw sources.
+
+### Result structure
+
+Each result can include:
+
+- path, ID, title, type, status, confidence, and sensitivity;
+- a body snippet;
+- cited source paths and source snippets;
+- matched relationship facts;
+- lexical, semantic, fact, and date ranks;
+- page-specific warnings.
+
+The response also includes bounded related pages and combined warnings.
+
+Use `--explain` to inspect freshness, candidate counts, selected signals, and context use:
+
+```sh
+mem search "project decision" --vault <vault> --explain --json
+```
+
+## Bound retrieval
+
+`memory.yaml` controls the size of one search response:
 
 ```yaml
 retrieval:
@@ -95,87 +189,27 @@ retrieval:
   related_limit: 8
 ```
 
-`default_limit` is the usual result count and `max_limit` is the hard ceiling accepted by `mem search` and `memory_search`. `candidate_multiplier` controls how many internal candidates are ranked before the final result list is selected. `context_max_chars` limits result snippets, source excerpts, and matched fact statements together; it does not cap the vault or an explicit `mem read` call. The remaining values bound individual snippets, facts, cited source paths, and graph-related pages.
+`default_limit` sets the result count when the caller omits a limit. `max_limit` is the accepted result ceiling.
 
-Use `--explain` when tuning a search. Its `retrieval` section reports the configured budget and the number of snippet characters returned.
+`candidate_multiplier` increases the internal candidate count before final ranking. It does not increase the returned result count.
 
-## Semantic Vector Search
+`context_max_chars` counts result snippets, source excerpts, and fact statements. It excludes metadata and an explicit `mem read` response.
 
-Vector search is useful when the wording in the query does not match the wording in the note. It can help find conceptually related memory, but it should not be treated as truth by itself.
+The other values limit each evidence type. `--explain` reports the configured budget and the returned context count.
 
-Run the `uv tool install` commands in this document from the `memory-store` checkout. They update the installed `mem` tool; they do not modify a vault.
+## Index freshness
 
-The default local stack is:
+The catalog records a SHA-256 hash for each indexed file. `mem index check` compares those records with the current indexable files.
 
-- `sqlite-vec` as the preferred vector backend.
-- SentenceTransformers with a cached local model as the local embedding provider.
-- `BAAI/bge-small-en-v1.5` as the default embedding model.
+Search rebuilds the catalog when the check reports missing files, removed files, changed hashes, schema differences, or database errors.
 
-Install vector extras:
+Vector and graph manifests store their own source hashes and configuration. Their query paths follow the same rebuild pattern.
 
-```sh
-uv tool install ".[vector]" --force
-```
+Each retrieval layer uses a separate cross-process lock. A query and rebuild in the same layer run one at a time.
 
-For development from a checkout:
+## Retrieval evaluation
 
-```sh
-uv sync --extra vector --group dev
-```
-
-Enable vector search for one vault:
-
-```sh
-mem vector model install BAAI/bge-small-en-v1.5
-mem vector enable --vault <vault>
-```
-
-Build and search:
-
-```sh
-mem vector rebuild --vault <vault>
-mem vector search "memory boundary between work and personal context" --vault <vault> --json
-mem search "memory boundary between work and personal context" --vault <vault> --mode hybrid --json
-```
-
-Check and inspect:
-
-```sh
-mem vector doctor --vault <vault>
-mem vector stats --vault <vault>
-mem vector wipe --vault <vault>
-```
-
-To require cache-only model loading in a shell:
-
-```sh
-MEMORY_LOCAL_ONLY=1 mem vector rebuild --vault <vault>
-```
-
-PowerShell:
-
-```powershell
-$env:MEMORY_LOCAL_ONLY = "1"
-mem vector rebuild --vault <vault>
-```
-
-Generated MCP configs set `MEMORY_LOCAL_ONLY=1`. Install the model once before starting MCP vector search; if it is missing from the cache, local-only search fails with the install command instead of downloading during a request.
-
-The vector command creates:
-
-```text
-.generated/indexes/vector.sqlite
-.generated/indexes/vector_chunks.json
-.generated/indexes/vector-manifest.json
-```
-
-If `sqlite-vec` is unavailable, the index still stores embeddings in portable SQLite and falls back to local Python cosine search. That fallback is slower but keeps the feature local and inspectable.
-
-Reviewed relationship statements are indexed as `relationship` chunks beside ordinary `document` chunks. Each carries its `relationship_id`, page scope, type, status, and sensitivity. Older vector artifacts are disposable: a schema mismatch is detected and rebuilt automatically.
-
-## Retrieval Evaluation
-
-Use a labeled JSON suite before changing ranking, chunking, filters, or context limits:
+A retrieval suite records expected and forbidden result paths for named queries:
 
 ```json
 {
@@ -186,76 +220,159 @@ Use a labeled JSON suite before changing ranking, chunking, filters, or context 
       "forbidden_paths": ["wiki/projects/unrelated.md"],
       "mode": "hybrid",
       "limit": 5,
-      "as_of": "2026-07-21"
+      "as_of": "2026-08-05"
     }
   ]
 }
 ```
 
-Run it with:
+Run the suite:
 
 ```sh
 mem evaluate retrieval --vault <vault> --suite retrieval-suite.json --json
 ```
 
-Reports include recall at k, reciprocal rank, forbidden-path leakage, returned context size, and duration. `--output nightly/report.json` writes only below `.generated/reports/`.
+The report includes recall at k, reciprocal rank, forbidden-path leakage, returned context size, and duration.
 
-### Offline Smoke Tests
-
-For tests, demos, or environments where you do not want to download an embedding model, use the deterministic local hash embedder:
+An output file must stay below `.generated/reports/`:
 
 ```sh
-mem vector enable --vault <vault> --backend sqlite --embedder local-hash --dimensions 384
+mem evaluate retrieval --vault <vault> --suite retrieval-suite.json \
+  --output .generated/reports/retrieval.json --json
+```
+
+Use a suite that represents real vault questions. The metrics describe only the labeled cases in that suite.
+
+## Vector index
+
+Vector retrieval embeds indexed document chunks and relationship statements. It compares the query vector with stored vectors by cosine similarity.
+
+Install the vector dependencies from the Memory Store checkout:
+
+```sh
+uv tool install ".[vector]" --force
+```
+
+For checkout development:
+
+```sh
+uv sync --extra vector --group dev
+```
+
+The default vector configuration uses:
+
+- backend `sqlite-vec`;
+- embedder `sentence-transformers`;
+- model `BAAI/bge-small-en-v1.5`;
+- 384 dimensions;
+- a 1,200-character soft chunk target.
+
+Install the model, enable the layer, and build it:
+
+```sh
+mem vector model install BAAI/bge-small-en-v1.5
+mem vector enable --vault <vault>
 mem vector rebuild --vault <vault>
+mem vector doctor --vault <vault>
 ```
 
-`local-hash` is not real semantic search. It exists so the vector pipeline can be tested without network access or model downloads.
-
-## Embedding Providers
-
-The default provider is local SentenceTransformers. Endpoint providers are available when a user explicitly selects them.
-
-| Embedder | Endpoint | Remote policy |
-|---|---|---|
-| `sentence-transformers` | local model process | Always local. |
-| `ollama` | `OLLAMA_BASE_URL`, default `http://127.0.0.1:11434` | Localhost allowed by default. |
-| `openai-compatible` | `OPENAI_COMPATIBLE_BASE_URL` | Remote requires opt-in. |
-| `openai` | `OPENAI_BASE_URL`, default `https://api.openai.com/v1` | Remote requires opt-in. |
-| `azure-openai` | `AZURE_OPENAI_ENDPOINT` | Remote requires opt-in. |
-
-Copy the example environment file before using endpoint providers:
+Search the vector layer directly or through combined retrieval:
 
 ```sh
-cp .env.example .env
+mem vector search "boundary between work and personal context" --vault <vault> --json
+mem search "boundary between work and personal context" --vault <vault> --mode hybrid --json
 ```
 
-On Windows PowerShell:
+### Vector configuration
 
-```powershell
-Copy-Item .env.example .env
+`mem vector enable` writes a new `retrieval.vector` mapping. It preserves only the prior `chunk_chars` value.
+
+Set additional values, such as `allow_remote`, after this command:
+
+```yaml
+retrieval:
+  enable_vector: true
+  vector:
+    backend: sqlite-vec
+    embedder: sentence-transformers
+    model: BAAI/bge-small-en-v1.5
+    dimensions: 384
+    chunk_chars: 1200
+    allow_remote: false
 ```
 
-Enable a local Ollama embedding endpoint:
+Supported storage backends are `sqlite` and `sqlite-vec`.
+
+The `sqlite` backend stores vectors as JSON in SQLite. Search loads them and computes cosine similarity in Python.
+
+The `sqlite-vec` backend also creates a `vec0` virtual table when the extension loads. Search uses that table for nearest-neighbor queries.
+
+If the extension cannot load, the portable SQLite rows remain available. The manifest records `sqlite_vec: false`, and search uses Python cosine similarity.
+
+See the [sqlite-vec project](https://github.com/asg017/sqlite-vec) for extension behavior and platform support.
+
+### Vector chunks and artifacts
+
+Vector rebuild creates:
+
+```text
+.generated/indexes/vector.sqlite
+.generated/indexes/vector_chunks.json
+.generated/indexes/vector-manifest.json
+```
+
+Body text splits at blank lines. The chunk size is a soft target because one long paragraph remains one chunk.
+
+Each explicit relationship with a statement becomes a separate relationship chunk. The text includes source title, predicate, target, and statement.
+
+`vector_chunks.json` stores chunk metadata and hashes without chunk text. `vector.sqlite` stores the text, metadata, embedding JSON, and optional `vec0` rows.
+
+The manifest records schema version, provider, model, dimensions, backend, chunk count, configuration, and source hashes.
+
+`mem vector doctor` checks provider configuration and dependencies. `mem vector stats` reports stored chunk and document counts.
+
+`mem vector wipe` removes the three generated vector files. It leaves `memory.yaml` unchanged.
+
+### Embedding providers
+
+| Embedder | Default endpoint or process | Remote permission |
+|---|---|---|
+| `sentence-transformers` | local Python model | Endpoint permission does not apply |
+| `local-hash` | local deterministic test function | Endpoint permission does not apply |
+| `ollama` | `http://127.0.0.1:11434` | Loopback works without remote permission |
+| `openai-compatible` | `http://127.0.0.1:8000/v1` | A non-loopback URL needs permission |
+| `openai` | `https://api.openai.com/v1` | Needs remote permission |
+| `azure-openai` | `AZURE_OPENAI_ENDPOINT` | Needs remote permission |
+
+Provider API references describe their input and response forms:
+
+- [Ollama embed API](https://docs.ollama.com/api/embed)
+- [OpenAI embeddings API](https://developers.openai.com/api/reference/resources/embeddings/methods/create)
+- [Azure OpenAI embeddings reference](https://learn.microsoft.com/en-us/rest/api/aifoundry/azureopenai/embeddings)
+- [SentenceTransformers model API](https://www.sbert.net/docs/package_reference/sentence_transformer/model.html)
+
+Select a local Ollama provider:
 
 ```sh
 mem vector enable --vault <vault> --embedder ollama --model embeddinggemma
 mem vector rebuild --vault <vault>
 ```
 
-Enable a generic local OpenAI-compatible endpoint:
+Select a local OpenAI-compatible provider:
 
 ```sh
-mem vector enable --vault <vault> --embedder openai-compatible --model <model-name>
+mem vector enable --vault <vault> --embedder openai-compatible \
+  --model <model-name> --dimensions <dimensions>
 mem vector rebuild --vault <vault>
 ```
 
-Hosted providers require explicit opt-in because embedding a vault sends source text to that provider:
+The environment loader reads the file named by `MEMORY_STORE_ENV_FILE`. Without that variable, it reads `.env` in the process working directory.
 
-```sh
-MEMORY_STORE_ALLOW_REMOTE_EMBEDDINGS=true mem vector rebuild --vault <vault>
-```
+Process environment values override matching file values. Keep provider credentials out of `memory.yaml` and Git.
 
-Or set this in `memory.yaml`:
+### Remote embedding data flow
+
+A non-loopback embedding endpoint needs one explicit permission. Set either value:
 
 ```yaml
 retrieval:
@@ -263,153 +380,247 @@ retrieval:
     allow_remote: true
 ```
 
-Do not commit `.env`. The repository includes `.env.example` only.
+```powershell
+$env:MEMORY_STORE_ALLOW_REMOTE_EMBEDDINGS = "true"
+```
 
-## Graph Queries
+The vector rebuild prepares chunks after denied and excluded path filters. It sends every prepared chunk to the configured embedding provider.
 
-Graph queries are useful when you care about relationships: which pages cite a source, which decision supersedes another decision, which facts connect two pages, which file defines a function, which symbol calls another symbol, and what is near an entity in the local graph.
+Frontmatter scope limits returned search results. It does not remove a file from the embedding input.
 
-Enable and build:
+The implementation submits the complete chunk list in one provider call. Provider input limits can reject a large rebuild.
+
+The [OpenAI embeddings API](https://developers.openai.com/api/reference/resources/embeddings/methods/create) documents per-input and combined request limits for that service.
+
+Page sensitivity does not filter vector embedding input. The vector path also has no pre-request secret-pattern scan.
+
+Review the indexed corpus before remote use. Put excluded material under denied and excluded path prefixes before the rebuild.
+
+`MEMORY_LOCAL_ONLY=1` sets `local_files_only` for SentenceTransformers model loading. It does not block Ollama or HTTP endpoint providers.
+
+### Local hash test provider
+
+Use `local-hash` for deterministic pipeline tests:
 
 ```sh
-mem graph enable --vault <vault>
+mem vector enable --vault <vault> --backend sqlite \
+  --embedder local-hash --dimensions 384
+mem vector rebuild --vault <vault>
+```
+
+This provider hashes words into a fixed vector. Use its results to test storage and retrieval flow.
+
+## Graph index
+
+The graph index converts catalog records into a directed property graph. It can also add syntax records from configured source repositories.
+
+Enable and build the default JSON backend:
+
+```sh
+mem graph enable --vault <vault> --backend json
 mem graph rebuild --vault <vault>
 mem graph check --vault <vault>
 ```
 
-Query relationships:
+The rebuild creates:
+
+```text
+.generated/indexes/graph.json
+.generated/indexes/graph-nodes.jsonl
+.generated/indexes/graph-edges.jsonl
+.generated/indexes/graph-manifest.json
+```
+
+The JSON graph stores all nodes and edges. The JSONL files provide one record per line.
+
+The manifest records Markdown and code-file hashes. Query functions rebuild the graph when these hashes change.
+
+### Graph queries
+
+Use these commands for node, neighborhood, path, health, and date queries:
 
 ```sh
-mem graph related wiki/concepts/example.md --vault <vault> --depth 1 --layer memory --json
 mem graph find "Service.run" --vault <vault> --type method --layer code --json
-mem graph path wiki/decisions/old.md wiki/decisions/new.md --vault <vault> --layer memory --json
+mem graph related wiki/projects/example.md --vault <vault> --depth 1 --layer memory --json
+mem graph path wiki/decisions/a.md wiki/decisions/b.md --vault <vault> --layer memory --json
 mem graph insights --vault <vault> --layer memory --json
 mem graph temporal --vault <vault> --json
 mem graph lint --vault <vault> --json
 ```
 
-`memory.yaml` selects the graph layer used when `--layer` is omitted:
+Graph traversal omits edges whose link resolution is `ambiguous` or `unresolved`. The diagnostic edges remain in the generated JSON.
 
-```yaml
-retrieval:
-  graph:
-    default_layer: memory
-```
+`mem graph insights` reports central nodes, orphan nodes, and highly cited sources.
 
-Use `memory` for vault pages, sources, owners, aliases, and content facts. Use `code` for an attached source-code graph. Use `all` only when you intentionally want both layers in one result. The default `memory` layer prevents a large code graph from dominating ordinary vault queries.
+`mem graph temporal` returns dated events from fields such as `created`, `updated`, `last_verified`, and `review_after`.
 
-Export:
+`mem graph lint` writes `.generated/reports/graph-lint-report.json`. It reports duplicate candidates, link issues, and relationship-quality findings.
+
+Lint findings are advisory records. Durable changes still require a proposal, review, and apply.
+
+### Layers and projections
+
+Layers select the source domain:
+
+| Layer | Records |
+|---|---|
+| `memory` | pages, evidence, identities, links, and relationship assertions |
+| `code` | repositories, files, symbols, calls, inheritance, and code references |
+| `all` | both layers |
+
+`retrieval.graph.default_layer` sets the query layer when a caller omits it. The template value is `memory`.
+
+Projections select graph roles after the full graph loads:
+
+| Projection | Included roles |
+|---|---|
+| `knowledge` | knowledge pages and generated identity nodes |
+| `provenance` | knowledge pages and evidence nodes |
+| `audit` | audit nodes and directly connected knowledge nodes |
+| `code` | code nodes |
+| `all` | every role |
+
+`--active-only` removes edges whose relationship status is not `active`. The projection controls which node roles appear.
+
+Layer and projection filters reduce returned data. They do not reduce the initial graph load.
+
+### Graph exports
+
+Export formats are JSON, GraphML, Kuzu, and Graphiti-style JSON:
 
 ```sh
 mem graph export --vault <vault> --format json
 mem graph export --vault <vault> --format graphml
+mem graph export --vault <vault> --format kuzu
 mem graph export --vault <vault> --format graphiti
 ```
 
-Select a graph layer and role projection when a complete export is too noisy:
+An unfiltered export selects all layers, all roles, and all relationship statuses.
+
+Use selectors for a smaller export:
 
 ```sh
 mem graph export --vault <vault> --format graphml \
   --layer memory --projection knowledge --active-only
 ```
 
-Layers select `memory`, `code`, or `all`. Projections select these node roles:
+Without `--output`, filtered exports use distinct names below `.generated/graph/`. This keeps the primary generated graph files unchanged.
 
-| Projection | Included roles |
-|---|---|
-| `knowledge` | Durable knowledge pages and generated identity nodes |
-| `provenance` | Knowledge pages and raw evidence |
-| `audit` | Indexed audit nodes and their direct knowledge context |
-| `code` | Attached code nodes |
-| `all` | All graph roles |
+The Graphiti format writes episode-shaped JSON. It remains a generated adapter file, and Markdown remains its source.
 
-The `--active-only` option removes inactive assertion edges from the export. It does not change durable records.
-
-Export keeps its prior default when these options are absent. The default uses all layers, all roles, and includes inactive assertions.
-
-Create a bounded, page-centered Obsidian Canvas when a global export is unnecessary:
+Create a bounded Obsidian Canvas around one node:
 
 ```sh
 mem graph canvas wiki/projects/example.md --vault <vault> \
   --depth 2 --limit 50 --projection knowledge
 ```
 
-See [Graph visualization](graph-visualization.md) for projection choices, native Obsidian filters, and overwrite rules.
+See [Graph visualization](graph-visualization.md) for Canvas and Obsidian view behavior.
 
-The graph command creates:
+## Typed relationships
 
-```text
-.generated/indexes/graph.json
-.generated/indexes/graph-nodes.jsonl
-.generated/indexes/graph-edges.jsonl
-```
-
-### Typed Relationships And Content Facts
-
-The generated graph is a directed property graph. A Markdown page is the subject, `predicate` is the relationship type, and `target` identifies another page by frontmatter `id` or vault-relative path:
+A page relationship uses a directional predicate and an existing target page:
 
 ```yaml
 relationships:
   - predicate: HAS_DECISION
     target: wiki/decisions/cache-policy.md
+```
+
+This two-field form is a structural relationship. The index creates a deterministic relationship ID when Markdown omits one.
+
+A fact relationship records its meaning and evidence:
+
+```yaml
+relationships:
   - relationship_id: rel_cache_policy_budget
     predicate: DEPENDS_ON
     target: project_agent_memory
-    statement: The cache policy depends on the Agent Memory project budget.
+    statement: The cache policy depends on the project budget.
     evidence: raw/imports/planning-review.md
     confidence: high
-    valid_from: 2026-07-21
-    recorded_at: 2026-07-21
+    valid_from: 2026-08-05
+    recorded_at: 2026-08-05
     status: active
 ```
 
-The first relationship is a structural link. The second is a content-level fact. It records what the edge means, where the evidence lives, how certain it is, when it was recorded, and when it became valid. `valid_to`, `status`, and `supersedes` preserve changes without deleting history. Validity intervals are half-open: `valid_from` is included and `valid_to` is excluded.
+Detailed qualifiers require a statement. The validator accepts `valid_to` and `supersedes` when the relationship needs them.
 
-Existing two-field relationships do not need migration. The index projects a deterministic `relationship_id` until an approved update persists one in Markdown.
+The target can use a page frontmatter ID or a vault-relative page path. Validation requires the target to exist.
 
-Page-level `relationship_review` records review coverage. It does not require a minimum relationship count:
+Use a specific `UPPER_SNAKE_CASE` predicate. Use `RELATED_TO` only when no more specific predicate is supported.
+
+The generated edge keeps these fields:
+
+- `edge_id`, `source`, `predicate`, and `target`;
+- `relationship_id` for explicit assertions;
+- statement, evidence, confidence, dates, status, and supersession data;
+- `source_field` and resolution metadata.
+
+Generated predicates also come from standard frontmatter and Markdown:
+
+| Durable field | Generated predicate |
+|---|---|
+| `sources` | `CITES` |
+| `related_pages` on a source | `EVIDENCE_FOR` |
+| `related_pages` on another page | `RELATED_TO` |
+| `owners` | `OWNED_BY` |
+| `aliases` | `HAS_ALIAS` |
+| `supersedes` | `SUPERSEDES` |
+| `superseded_by` | `SUPERSEDED_BY` |
+| Markdown and wiki links | `LINKS_TO` |
+
+When a source reverse-link duplicates a page citation, the graph keeps the `CITES` edge. It omits the redundant inverse edge.
+
+### Relationship review
+
+`relationship_review` records the review state for one page:
 
 ```yaml
 relationship_review:
   status: linked
-  reviewed_at: 2026-08-04
-  reason: Reviewed the page and its direct sources.
+  reviewed_at: 2026-08-05
+  reason: The review confirmed the page relationships against its cited sources.
 ```
 
-Use `linked` after a complete review finds supported relationships. Use `no_supported_relationship` when that review finds none.
+Allowed statuses are `pending`, `linked`, and `no_supported_relationship`.
 
-Use `pending` with `reviewed_at: null` when work remains. Legacy pages can omit the complete block.
+Use `linked` when an explicit incoming or outgoing relationship exists. Use
+`no_supported_relationship` after a review finds none.
 
-The structured proposal command accepts a simple relationship without hand-writing YAML:
+Use `pending` with `reviewed_at: null` while review work remains. The whole `relationship_review` mapping is optional.
+
+Audit coverage and prepare bounded review work:
+
+```sh
+mem graph relationship-audit --vault <vault> --json
+mem graph relationship-audit --vault <vault> --max-pages 1 --prompt
+```
+
+### Relationship proposals
+
+Create a structural relationship through the note proposal command:
 
 ```sh
 mem propose-note --vault <vault> --title "Cache policy" --type decision \
   --content "Use bounded local caching." \
-  --relationship IS_FOR=wiki/projects/agent-memory.md
+  --relationship IS_FOR=wiki/projects/example.md
 ```
 
-For a content-level fact, use the detailed JSON form. When `--evidence` is supplied, the writer creates a raw evidence page and attaches it to a new detailed relationship that does not already name an evidence path:
+Use detailed JSON for a fact relationship:
 
 ```sh
 mem propose-note --vault <vault> --title "Cache policy" --type decision \
   --content "Use bounded local caching." \
   --evidence "The planning review approved this dependency." \
-  --relationship-json '{"predicate":"DEPENDS_ON","target":"wiki/projects/agent-memory.md","statement":"The cache policy depends on the Agent Memory project budget.","confidence":"high","valid_from":"2026-07-21"}'
+  --relationship-json '{"predicate":"DEPENDS_ON","target":"wiki/projects/example.md","statement":"The cache policy depends on the project budget.","confidence":"high","valid_from":"2026-08-05"}'
 ```
 
-`memory_propose_note` exposes the same `relationships` objects over MCP. A relationship object accepts `predicate`, `target`, `statement`, `evidence`, `confidence`, `valid_from`, and `valid_to`.
+The session evidence creates a proposed raw source. The detailed relationship cites that source when it has no explicit evidence path.
 
-Predicates use `UPPER_SNAKE_CASE`. Prefer a specific directional verb phrase such as `DEPENDS_ON`, `IMPLEMENTS`, or `IS_FOR`; use `RELATED_TO` only when the more precise relationship is genuinely unknown. The graph linter warns when a documented fact uses `RELATED_TO` or lacks a vault-local raw evidence path.
-
-Use a direct relationship for one fact between two things. When a claim needs several participants, competing sources, or its own review history, create a normal Markdown page for the claim, decision, or event and link that page to each participant. This keeps the graph readable and keeps the fuller explanation in Markdown.
-
-The graph does not infer or apply durable facts from arbitrary prose automatically. Optional extraction returns candidates from one raw evidence page, requires a verbatim supporting quote, and resolves targets only to existing pages. A separate proposal step creates the reviewable diff.
-
-Inspect and update assertions by stable id:
+Update one assertion by stable ID:
 
 ```sh
-mem graph relationships --vault <vault> --missing-details --json
-mem graph relationship <relationship-id> --vault <vault> --json
 mem graph propose-relationship --vault <vault> \
   --source wiki/projects/example.md \
   --operation update \
@@ -419,99 +630,117 @@ mem graph propose-relationship --vault <vault> \
   --confidence high
 ```
 
-The last command creates a patch proposal; it does not edit Markdown or Kuzu. After approval, `mem apply-patch` updates Markdown and rebuilds enabled indexes. Never edit `.generated/` or Kuzu directly.
+This command writes a reviewable patch below `inbox/proposed-patches/`. Apply it only after validation and explicit approval.
 
-Optional local extraction can prepare candidates or one bulk proposal:
+## Relationship extraction
 
-```sh
-mem graph extraction configure --vault <vault> --provider ollama --model qwen3:4b
-mem graph extract-relationships --vault <vault> \
-  --source raw/imports/planning-review.md \
-  --subject wiki/projects/example.md \
-  --json
-mem graph extract-relationships --vault <vault> \
-  --source raw/imports/planning-review.md \
-  --subject wiki/projects/example.md \
-  --propose --json
-```
+Relationship extraction sends one bounded raw source and one bounded entity catalog to a configured model. It returns candidate relationships.
 
-Review unresolved entities and conflicts before using `--propose`. By default, the command refuses a partial proposal. `--allow-partial` is an explicit override for proposing only resolved candidates.
+Supported providers are Ollama, OpenAI, Azure OpenAI, and OpenAI-compatible endpoints.
 
-Existing frontmatter remains valid and compiles to typed predicates:
-
-| Durable field | Generated predicate |
-|---|---|
-| `sources` | `CITES` |
-| `related_pages` on a source | `EVIDENCE_FOR` |
-| `related_pages` on other pages | `RELATED_TO` |
-| `owners` | `OWNED_BY` |
-| `aliases` | `HAS_ALIAS` |
-| `supersedes` | `SUPERSEDES` |
-| `superseded_by` | `SUPERSEDED_BY` |
-| Markdown and wiki links | `LINKS_TO` |
-
-When a source's `related_pages` entry is the reverse of a page's `sources` citation, the graph keeps the `CITES` edge and omits the redundant inverse edge. The Markdown remains unchanged.
-
-Each generated edge includes `edge_id`, `source`, `predicate`, and `target`. Explicit assertions also expose `relationship_id`. Content-level edges preserve `statement`, `evidence`, `confidence`, `valid_from`, `valid_to`, `recorded_at`, `status`, and `supersedes` in JSON, GraphML, and Kuzu. The lowercase `type` field remains extraction metadata for compatibility, and `source_field` records which Markdown field produced the edge.
-
-`mem graph insights` reports central nodes, orphan nodes, and highly cited sources. `mem graph temporal` writes dated events from frontmatter fields such as `created`, `updated`, `last_verified`, and `review_after`.
-
-`mem graph lint` reports review candidates for likely duplicate entities and graph relationship issues. It looks for repeated titles and aliases, very similar page titles, one-way `related_pages`, missing supersession reciprocals, source citations that point at non-source pages, fact edges without evidence or confidence, duplicate assertion ids, overlapping validity intervals, and generic fact predicates. Its `relationship_inventory` separates structural links from evidence-backed facts, and `enrichment_candidates` lists bare explicit edges without treating all of them as errors. It writes a generated report to:
-
-```text
-.generated/reports/graph-lint-report.json
-```
-
-The lint report is advisory. It does not merge entities or rewrite memory.
-
-`mem graph relationship-audit` measures page review coverage and relationship quality. It also reports source problems and pending-patch conflicts.
-
-The audit is read-only unless `--propose-schema-upgrade` is supplied. That option creates a schema proposal and never applies it.
-
-Generate a bounded agent prompt for one page:
+Configure a local Ollama model:
 
 ```sh
-mem graph relationship-audit --vault <vault> --max-pages 1 --prompt
+mem graph extraction configure --vault <vault> \
+  --provider ollama --model qwen3:4b
 ```
 
-Semantic similarity can help the agent find candidates. It does not supply evidence and cannot justify a durable fact.
+Extract candidates from one raw source for one wiki subject:
 
-The `graphiti` export writes a generated JSON adapter under `.generated/graph/`. It is meant for experimentation with temporal graph memory ideas, not as canonical storage.
+```sh
+mem graph extract-relationships --vault <vault> \
+  --source raw/imports/planning-review.md \
+  --subject wiki/projects/example.md --json
+```
 
-### Content-level code graph
+The extraction path applies these checks:
 
-The optional code graph indexes entities inside source files rather than treating a repository or Markdown page as one opaque node. Install its parsers, then attach a machine-local repository:
+- The source must be below `raw/`.
+- The subject must be below `wiki/`.
+- Both pages must match the configured scope.
+- The entity catalog contains existing page IDs, paths, titles, and aliases.
+- A target resolves only through an exact normalized catalog match.
+- Each evidence quote must occur verbatim in the bounded source text.
+- Output must match the expected JSON object and allowed fields.
+
+Remote extraction requires two permissions. Set `extraction.allow_remote: true` and `MEMORY_STORE_ALLOW_REMOTE_EXTRACTION=true`.
+
+Remote extraction also enforces `extraction.remote_max_sensitivity`. It scans the source and complete outbound prompt for configured secret patterns.
+
+The result separates resolved, unresolved, conflicting, and duplicate candidates. Review each group before proposal creation.
+
+Add `--propose` to create one patch from resolved candidates. The default stops proposal creation when unresolved or conflicting candidates remain.
+
+`--allow-partial` permits a proposal that contains only resolved candidates. Neither command applies the patch.
+
+See [Security](security.md#relationship-extraction-providers) for endpoint variables and data controls.
+
+## Code graph
+
+The optional code graph parses selected source files into repository, file, symbol, and relationship records.
+
+Install its parsers:
 
 ```sh
 uv tool install ".[code-graph]" --force
-
-mem graph code-index <repository> --vault <vault> --id example \
-  --include src \
-  --language python \
-  --language java \
-  --language javascript \
-  --language cpp
 ```
 
-`--include` is repeatable. Use it to avoid generated data, vendored dependencies, build output, and unrelated subtrees. The indexer also ignores common generated directories and files above the configured size limit. Repository paths are stored only in the disposable local descriptor under `.generated/graph/code-sources.json`; graph nodes use the repository id and repository-relative paths.
+Supported languages are C and C++ extensions, Java, JavaScript, and Python. Configuration uses `cpp`, `java`, `javascript`, and `python`.
 
-The generated ontology is deliberately small:
+Register a machine-local repository:
 
-| Subject | Predicate | Object | Evidence |
+```sh
+mem graph code-index <repository> --vault <vault> --id example \
+  --include src --language python --language javascript
+```
+
+This command writes the descriptor to:
+
+```text
+.generated/graph/code-sources.json
+```
+
+You can also define durable descriptors in `retrieval.graph.code_sources`:
+
+```yaml
+retrieval:
+  graph:
+    code_sources:
+      - id: example
+        path: <repository>
+        include: [src]
+        exclude: [src/generated]
+        languages: [python, javascript]
+        max_file_bytes: 1000000
+```
+
+Machine-local descriptors override durable descriptors with the same ID. Use the generated descriptor when repository paths differ between machines.
+
+Each include path must remain inside the repository root. Includes and excludes use repository-relative paths.
+
+The scanner skips symbolic links and files larger than `max_file_bytes`. The default file limit is 1,000,000 bytes.
+
+It also skips common dependency, cache, editor, version-control, build, and vendor directories.
+
+The implementation uses [Tree-sitter](https://tree-sitter.github.io/) to build concrete syntax trees. Parse errors become graph warnings.
+
+The graph records these code relationships:
+
+| Subject | Predicate | Object | Resolution source |
 |---|---|---|---|
 | repository | `HAS_FILE` | file | configured source boundary |
-| file or containing symbol | `DEFINES` | class, function, or method | syntax tree |
-| callable symbol | `CALLS` | callable symbol | conservative local resolution |
-| class or interface | `EXTENDS` / `IMPLEMENTS` | indexed type | declared inheritance |
-| memory page | `REFERENCES_CODE` | file or symbol | exact backticked path or unambiguous symbol |
+| file or containing symbol | `DEFINES` | symbol | syntax-tree declaration |
+| callable symbol | `CALLS` | callable symbol | exact or unique repository-local match |
+| class or interface | `EXTENDS` or `IMPLEMENTS` | indexed type | parsed declaration and local resolution |
+| memory page | `REFERENCES_CODE` | file or symbol | exact backticked path or unique symbol |
 
-Every code node records its repository, relative path, language, kind, qualified name, signature, and source range where applicable. Generated edges record their extraction source, resolution method, confidence, and evidence location.
+Tree-sitter provides syntax structure and source locations. The code graph uses local name resolution without compiler or language-server data.
 
-Tree-sitter proves syntax, not compiler semantics. `DEFINES`, `EXTENDS`, and `IMPLEMENTS` come directly from parsed declarations. `CALLS` is emitted only for an exact scope/file match or a unique repository-local symbol; unresolved or overloaded calls are counted but omitted. A future SCIP importer can supply compiler-resolved cross-file and cross-repository references without changing the graph ontology.
+Unresolved and overloaded call targets increase diagnostic counters. They do not create a `CALLS` edge.
 
-Exact code references in durable Markdown create `REFERENCES_CODE`; they do not automatically become `IMPLEMENTS_FEATURE`. Semantic claims such as `IMPLEMENTS_FEATURE`, `DECISION_GOVERNS_SYMBOL`, or `TESTS_FEATURE` should retain evidence and pass through the normal proposal/review workflow instead of being inferred from co-occurrence alone.
+Each code node includes repository ID, relative path, language, kind, qualified name, signature, and source range when available.
 
-Useful queries:
+Query and remove registered sources:
 
 ```sh
 mem graph code-list --vault <vault> --json
@@ -520,45 +749,46 @@ mem graph related "code:file:example:src/service.py" --vault <vault> --layer cod
 mem graph code-remove example --vault <vault> --json
 ```
 
-Kuzu exposes the same predicates as relationship tables:
+`code-remove` changes the generated local descriptor and immediately rebuilds the graph.
 
-```cypher
-MATCH (file:Node)-[:DEFINES]->(symbol:Node)
-WHERE file.path = 'src/service.py'
-RETURN symbol.kind, symbol.qualified_name, symbol.start_line;
+A durable descriptor with the same ID becomes active after removal of its machine-local override.
 
-MATCH (caller:Node)-[:CALLS]->(callee:Node)
-RETURN caller.qualified_name, callee.qualified_name;
-```
+## Graph implementations and adapters
 
-Python users who want NetworkX can install the graph extra and load the generated graph:
+### JSON
 
-```python
-from memory_store.graph import to_networkx
-
-graph = to_networkx("<vault>")
-```
-
-## Graph Backends
-
-The built-in `json` backend is dependency-free and remains the default:
+`json` is the default query backend. It uses the generated JSON graph and needs no graph database dependency.
 
 ```sh
 mem graph enable --vault <vault> --backend json
 mem graph rebuild --vault <vault>
+```
+
+The query code loads the JSON graph into memory. Layer and projection filters apply after that load.
+
+### Kuzu
+
+Kuzu is an embedded graph database backend. Install and select it:
+
+```sh
+uv tool install ".[graph-db]" --force
+mem graph enable --vault <vault> --backend kuzu
+mem graph rebuild --vault <vault>
 mem graph check --vault <vault>
 ```
 
-Kuzu is an optional embedded local query backend. It is active when selected in `memory.yaml`; graph rebuilds refresh its database and graph query commands use the selected backend. It does not require a separate graph server.
+The generated database lives at:
 
-Each predicate becomes a Kuzu relationship table, so Cypher can match the semantic type directly:
-
-```cypher
-MATCH (decision:Node)-[:IS_FOR]->(project:Node)
-RETURN decision.title, project.title;
+```text
+.generated/graph/kuzu/
 ```
 
-Content-level relationship properties are available on the edge itself:
+Memory Store pins Kuzu versions `>=0.11,<0.12`. The
+[official Kuzu repository](https://github.com/kuzudb/kuzu) became archived and
+read-only on October 10, 2025. Review that maintenance status before you select
+this optional backend. JSON remains the default backend.
+
+Each predicate becomes a Kuzu relationship table. Edge properties include relationship evidence, confidence, status, and dates when present.
 
 ```cypher
 MATCH (decision:Node)-[edge:DEPENDS_ON]->(project:Node)
@@ -566,46 +796,54 @@ RETURN decision.title, project.title, edge.statement, edge.evidence,
        edge.confidence, edge.valid_from, edge.valid_to;
 ```
 
-Page kinds remain available as the node `type` property, such as `decision`, `project`, and `source`.
+Memory Store locks its graph operations during reads and rebuilds. External Kuzu clients do not use these vault locks.
 
-Install graph database extras:
+Kuzu permits one read-write database object or multiple read-only objects across processes. Review its [concurrency documentation](https://kuzudb.github.io/docs/concurrency/) before external access.
 
-```sh
-uv tool install ".[graph-db]" --force
+Keep external clients closed during a Memory Store rebuild. Rebuild can replace the generated Kuzu database directory.
+
+### NetworkX
+
+NetworkX provides an analysis adapter for Python callers. The configured query backends are JSON and Kuzu.
+
+```python
+from memory_store.graph import to_networkx
+
+graph = to_networkx("<vault>")
 ```
 
-Enable and check Kuzu:
+Install the `graph` extra before using this adapter.
 
-```sh
-mem graph enable --vault <vault> --backend kuzu
-mem graph rebuild --vault <vault>
-mem graph check --vault <vault>
-mem graph related wiki/projects/example.md --vault <vault> --json
-```
+## Installer support
 
-The generated Kuzu database path is:
-
-```text
-.generated/graph/kuzu/
-```
-
-The JSON graph remains an inspectable built-in artifact. Kuzu storage is also disposable and can be recreated from Markdown; neither backend is canonical memory. `mem graph export --vault <vault> --format kuzu` remains available when an explicit generated Kuzu export is needed.
-
-## Installer Support
-
-The guided installer can enable vector and graph features:
+The guided installer can configure vector search, graph search, relationship extraction, and Obsidian views:
 
 ```sh
 mem install
 ```
 
-Both features are opt-in. A user can start with plain Markdown, Git, and SQLite FTS, then enable vector or graph retrieval later.
+Each layer has a separate selection. The installer records the chosen values in
+`memory.yaml`. It can offer to install a missing local dependency.
 
-## Optional Extras
+## Optional extras
 
-| Extra | Install command | Use when |
+| Extra | Install command | Capability |
 |---|---|---|
-| `vector` | `uv tool install ".[vector]" --force` | You want SentenceTransformers embeddings and `sqlite-vec` acceleration. |
-| `graph` | `uv tool install ".[graph]" --force` | You want Python graph-analysis dependencies for external scripts over exported graph JSON. |
-| `graph-db` | `uv tool install ".[graph-db]" --force` | You want Kuzu as the active embedded graph query backend or as an export target. |
-| `all-local` | `uv tool install ".[all-local]" --force` | You want all optional local retrieval dependencies. |
+| `vector` | `uv tool install ".[vector]" --force` | SentenceTransformers and `sqlite-vec` |
+| `graph` | `uv tool install ".[graph]" --force` | NetworkX adapter |
+| `graph-db` | `uv tool install ".[graph-db]" --force` | Kuzu query backend and export |
+| `code-graph` | `uv tool install ".[code-graph]" --force` | Tree-sitter code parsers |
+| `all-local` | `uv tool install ".[all-local]" --force` | All local optional dependencies |
+
+## Implementation references
+
+- [Catalog builder](../src/memory_store/indexer.py)
+- [Search and ranking](../src/memory_store/retrieval.py)
+- [Vector providers and storage](../src/memory_store/vectors.py)
+- [Graph builder and query backends](../src/memory_store/graph.py)
+- [Code graph parser](../src/memory_store/code_graph.py)
+- [Relationship extraction](../src/memory_store/extraction.py)
+- [Index freshness tests](../tests/test_index_freshness_and_retrieval.py)
+- [Vector integrity tests](../tests/test_vector_integrity.py)
+- [Graph projection tests](../tests/test_graph_projections.py)
+- [Code graph tests](../tests/test_code_graph.py)

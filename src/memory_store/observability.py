@@ -1,8 +1,8 @@
-"""Privacy-safe operation progress and timing primitives.
+"""Operation progress and timing primitives.
 
-The reporter intentionally accepts a small, fixed event schema. Callers can
-describe work with phases and counts without placing memory content, queries,
-paths, diffs, or credentials into logs and progress notifications.
+The event type defines phase, count, timing, and correlation fields. It also
+stores a caller-supplied message. Callers must keep that message free of memory
+content, queries, paths, diffs, and credentials.
 """
 
 from __future__ import annotations
@@ -18,14 +18,15 @@ EventStatus = Literal["started", "progress", "completed", "failed", "warning", "
 
 @dataclass(frozen=True)
 class OperationEvent:
-    """Describe one metadata-only operation event.
+    """Describe one operation progress event.
 
     Attributes:
         operation_id: Correlation identifier for one operation.
         operation: Stable low-cardinality operation name.
         phase: Stable phase name within the operation.
         status: Event status.
-        message: Short content-free progress description.
+        message: Caller-supplied progress description. Callers must exclude
+            sensitive content.
         elapsed_ms: Milliseconds since the operation reporter was created.
         current: Optional completed work count.
         total: Optional total work count.
@@ -129,7 +130,8 @@ class OperationReporter:
 
         Args:
             phase: Stable phase name.
-            message: Short content-free description.
+            message: Caller-supplied progress description. Callers must exclude
+                sensitive content.
             status: Event status.
             current: Optional completed work count.
             total: Optional total work count.

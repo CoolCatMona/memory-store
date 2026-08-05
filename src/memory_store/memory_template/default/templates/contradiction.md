@@ -2,7 +2,7 @@
 id: contradiction_<slug>
 type: contradiction
 scope: general
-status: unresolved
+status: draft
 title: <Contradiction>
 created: <YYYY-MM-DD>
 updated: <YYYY-MM-DD>

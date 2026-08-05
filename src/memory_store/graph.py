@@ -176,7 +176,7 @@ def rebuild_graph(
 
     Args:
         vault_path: Path to a memory vault.
-        progress: Optional metadata-only progress callback.
+        progress: Optional operation progress callback.
         explain: Whether to include the operation timeline in the result.
         operation_id: Optional correlation identifier.
 

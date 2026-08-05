@@ -1,3 +1,3 @@
 # Projects
 
-Project state, goals, risks, and related decisions.
+Store project state, goals, risks, decisions, and sources in this folder.

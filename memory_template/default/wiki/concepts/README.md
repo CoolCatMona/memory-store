@@ -1,3 +1,3 @@
 # Concepts
 
-Stable concepts and research notes.
+Store concept and research-synthesis pages in this folder.

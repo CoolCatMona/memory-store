@@ -1,3 +1,4 @@
-# Wiki
+# Durable notes
 
-Curated durable memory lives here. Each factual durable page should cite raw sources.
+This folder contains synthesized durable notes. Apply the source requirements in
+`MEMORY_POLICY.md`.

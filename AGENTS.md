@@ -1,33 +1,30 @@
-# AGENTS.md
+# Repository instructions
 
-This repository is the Memory Store tool and vault template. It is not a user
-memory vault.
+This repository contains the Memory Store tool and vault template. User memory
+belongs in a separately generated vault repository.
 
-## Working on this repo
+## Work on this repository
 
-- Keep changes scoped to the requested feature or documentation fix.
+- Keep each change within the requested scope.
 - Use `uv` for Python commands.
 - Use `pytest` for tests.
-- Do not commit generated vault artifacts, `.generated/`, local `.env`, or user
-  memory content.
-- Keep documentation plain and practical. Explain the why when it helps a new
-  user make a safe choice, but do not write like a product pitch.
-- Do not include local machine paths in public-facing docs. Use placeholders
-  such as `<vault>` or `~/Memory/main-memory`.
+- Exclude `.generated/`, `.env`, generated vault artifacts, and user memory.
+- Use plain, precise documentation.
+- Explain rationale when it helps a reader make a technical choice.
+- Use placeholders such as `<vault>` in public documentation.
 
-## Memory Store rules
+## Preserve the storage model
 
-- Markdown plus YAML frontmatter is the durable source of truth.
-- Generated indexes, graph exports, vector stores, and Obsidian views are
-  rebuildable layers.
-- Agents should retrieve and propose; they should not silently own durable
-  memory.
-- Separate vaults are the safety boundary when domains should not mix.
-- Patch application should remain explicit and reviewable.
+- Durable vault state uses Markdown and supported YAML frontmatter.
+- Generated search, vector, graph, report, and Obsidian layers are rebuildable.
+- Agent-authored durable notes use the proposal and approval workflow.
+- One command or server process operates on one selected vault.
+- Configure operating-system permissions when process or user isolation is required.
+- Patch application remains explicit and reviewable.
 
-## Verification
+## Verify changes
 
-Run the local test suite before handing off code changes:
+Run the local test suite before handoff:
 
 ```sh
 uv run pytest

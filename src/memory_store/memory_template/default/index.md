@@ -1,6 +1,6 @@
 # Memory Index
 
-Use this file as the vault map.
+Use this page as the vault navigation map.
 
 ## Areas
 
@@ -12,8 +12,9 @@ Use this file as the vault map.
 - [[wiki/questions/README.md|Questions]]
 - [[wiki/summaries/README.md|Summaries]]
 
-## Rules
+## Review rules
 
-- Keep memory domains with meaningful trust boundaries in separate vaults.
-- Cite raw sources for durable factual claims.
-- Use patch proposals for agent-authored durable updates.
+- Keep each retrieval and policy scope in its selected vault.
+- Cite source pages for non-draft, non-candidate factual notes when vault policy requires them.
+- Use proposals for agent-authored durable note changes.
+- Apply operating-system controls when another process must not read the vault.

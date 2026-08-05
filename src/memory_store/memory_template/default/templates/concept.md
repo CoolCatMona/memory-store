@@ -2,7 +2,7 @@
 id: concept_<slug>
 type: concept
 scope: general
-status: active
+status: draft
 title: <Concept>
 created: <YYYY-MM-DD>
 updated: <YYYY-MM-DD>

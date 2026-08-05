@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 
 from memory_store.config import load_config, parse_yaml
-from memory_store.doctor import run_doctor
+from memory_store.doctor import local_only_config, run_doctor
 from memory_store.env import load_env_file
 from memory_store.gitops import run_git, working_tree_clean
 from memory_store.graph import check_graph, enable_graph, export_graph, graph_insights, graphiti_export, rebuild_graph, related_nodes, temporal_events
@@ -637,6 +637,7 @@ def test_doctor_and_setup_agent_cli(tmp_path: Path, git_personal_vault: Path) ->
     doctor = run_doctor(git_personal_vault, offline=True)
     assert doctor["status"] in {"pass", "warn"}
     assert any(check["code"] == "sqlite_fts5" for check in doctor["checks"])
+    assert any(check["code"] == "remote_provider_config" and check["status"] == "pass" for check in doctor["checks"])
 
     dry = setup_agent(git_personal_vault, "codex", mode="mcp", dry_run=True)
     assert dry["status"] == "ok"
@@ -653,6 +654,19 @@ def test_doctor_and_setup_agent_cli(tmp_path: Path, git_personal_vault: Path) ->
     assert all(not item["changed"] for item in second["files"])
     agent_doctor = run_doctor(git_personal_vault, agent="codex")
     assert any(check["code"] == "agent_config" and check["status"] == "pass" for check in agent_doctor["checks"])
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"retrieval": {"vector": {"allow_remote": True}}},
+        {"retrieval": {"external_embeddings_allowed": True}},
+        {"extraction": {"allow_remote": True}},
+    ],
+)
+def test_doctor_detects_remote_provider_permissions(config: dict[str, object]) -> None:
+    """Report each current configuration path that permits a remote provider."""
+    assert local_only_config(config) is False
 
 
 def test_setup_agent_merges_existing_json_config(git_personal_vault: Path) -> None:
@@ -782,26 +796,22 @@ def test_generated_agent_rules_include_memory_capture_policy(personal_vault: Pat
     """Generated vault instructions should tell agents when to propose memory."""
     text = (personal_vault / "AGENTS.md").read_text(encoding="utf-8")
 
-    assert "Memory capture policy" in text
+    assert "Durable-memory proposals" in text
     assert "stable preference" in text
     assert "memory_propose_patch" in text
-    assert "one-off commands" in text
+    assert "transient command output" in text
 
 
-def test_template_readmes_stay_in_sync() -> None:
-    """Keep checkout and packaged vault README templates identical."""
-    root_template = Path("memory_template/default/README.md").read_text(encoding="utf-8")
-    package_template = Path("src/memory_store/memory_template/default/README.md").read_text(encoding="utf-8")
+def test_checkout_and_packaged_templates_stay_in_sync() -> None:
+    """Keep every checkout and packaged vault template file identical."""
+    root = Path("memory_template")
+    packaged = Path("src/memory_store/memory_template")
+    root_files = {path.relative_to(root) for path in root.rglob("*") if path.is_file()}
+    packaged_files = {path.relative_to(packaged) for path in packaged.rglob("*") if path.is_file()}
 
-    assert root_template == package_template
-
-
-def test_template_agent_rules_stay_in_sync() -> None:
-    """Keep checkout and packaged agent instruction templates identical."""
-    root_template = Path("memory_template/default/AGENTS.md").read_text(encoding="utf-8")
-    package_template = Path("src/memory_store/memory_template/default/AGENTS.md").read_text(encoding="utf-8")
-
-    assert root_template == package_template
+    assert root_files == packaged_files
+    for relative_path in sorted(root_files):
+        assert (root / relative_path).read_bytes() == (packaged / relative_path).read_bytes(), relative_path
 
 
 def test_vector_search_with_local_hash_embedder(tmp_path: Path, personal_vault: Path) -> None:

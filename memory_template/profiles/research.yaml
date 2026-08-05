@@ -1,8 +1,7 @@
+# This preset supplies initial values. Review them for the vault policy.
 vault:
   profile: research
   scope: research
 memory:
   default_sensitivity: private
   require_sources_for_facts: true
-writes:
-  allow_auto_apply_low_risk: false

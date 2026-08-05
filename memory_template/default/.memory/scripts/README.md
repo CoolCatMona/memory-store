@@ -1,3 +1,3 @@
 # Scripts
 
-Local vault helper scripts may live here. The packaged `mem` CLI is the primary implementation.
+Store vault-specific helper scripts here. Keep durable memory in Markdown pages.

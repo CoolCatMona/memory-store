@@ -1,3 +1,3 @@
 # Summaries
 
-Source-backed summaries.
+Store synthesized summaries with supporting source links in this folder.

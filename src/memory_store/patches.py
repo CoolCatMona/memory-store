@@ -1518,7 +1518,7 @@ def apply_patch(
             omitted, the vault's concurrency setting is used and defaults to
             applying on the current branch.
         check_dirty: Whether to block on unrelated tracked working tree edits.
-        progress: Optional metadata-only progress callback.
+        progress: Optional operation progress callback.
         explain: Whether to include the operation timeline in the result.
         operation_id: Optional correlation identifier.
 

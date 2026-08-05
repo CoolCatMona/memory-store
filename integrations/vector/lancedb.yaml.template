@@ -1,4 +1,0 @@
-vector:
-  enabled: true
-  backend: lancedb
-  external_providers_allowed: false

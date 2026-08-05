@@ -1,3 +1,3 @@
 # Systems
 
-Technical or operational systems.
+Store technical and operational system records in this folder.

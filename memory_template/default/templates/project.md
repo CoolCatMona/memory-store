@@ -2,7 +2,7 @@
 id: project_<slug>
 type: project
 scope: general
-status: active
+status: draft
 title: <Project name>
 created: <YYYY-MM-DD>
 updated: <YYYY-MM-DD>

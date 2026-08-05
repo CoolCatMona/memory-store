@@ -5,15 +5,8 @@ vault:
   profile: general
   scope: general
   root_policy: MEMORY_POLICY.md
-paths:
-  raw: raw
-  wiki: wiki
-  inbox: inbox
-  registry: registry
-  generated: .generated
 access:
-  default_read: allow
-  default_write: propose_only
+  # Prefix checks are case-sensitive and apply only to Memory Store operations.
   denied_paths:
     - private
     - credentials
@@ -24,13 +17,9 @@ access:
     - restricted
 memory:
   require_sources_for_facts: true
-  require_sources_for_work_decisions: true
-  allow_unsourced_hypotheses: true
-  default_confidence: medium
   default_sensitivity: private
-  review_after_days: 90
 retrieval:
-  # Bounds the evidence returned by one search; it does not limit the vault.
+  # These limits bound one result bundle. They do not limit vault size.
   default_limit: 5
   max_limit: 20
   candidate_multiplier: 3
@@ -43,7 +32,6 @@ retrieval:
   fact_statement_chars: 240
   related_per_result: 2
   related_limit: 8
-  enable_full_text: true
   enable_vector: false
   vector:
     backend: sqlite-vec
@@ -51,17 +39,15 @@ retrieval:
     model: BAAI/bge-small-en-v1.5
     dimensions: 384
     chunk_chars: 1200
+    # A remote endpoint also needs an environment or config permission.
     allow_remote: false
   enable_graph: false
   graph:
     backend: json
-    # Keep memory queries readable when an optional code graph is also enabled.
     default_layer: memory
     code_sources: []
-  expand_backlinks: true
-  include_recent_log_entries: true
 extraction:
-  # Model output is candidate data only. It never bypasses patch review.
+  # Model output remains candidate data until a proposal is reviewed and applied.
   enabled: false
   provider: ollama
   model: ""
@@ -73,17 +59,12 @@ extraction:
   allow_remote: false
   remote_max_sensitivity: public
 writes:
-  require_patch_for_all_agent_writes: true
-  allow_auto_apply_low_risk: false
-  block_raw_edits: true
-  block_secret_patterns: true
   concurrency:
-    # Agents may submit proposals together; durable applies queue on one lock.
+    # Supported apply and rebuild operations use this local lock timeout.
     lock_timeout_seconds: 300
-    # Shared worktrees must not switch branches while several agents use them.
+    # Use branch application only in a dedicated Git worktree.
     create_branch_on_apply: false
 git:
   initialize_repo: true
   install_hooks: true
-  commit_prefix: memory
   default_branch: main

@@ -152,14 +152,14 @@ def build_parser() -> argparse.ArgumentParser:
     validate.add_argument("--json", action="store_true")
     validate.set_defaults(func=cmd_validate)
 
-    audit = sub.add_parser("audit", help="Run broader safety checks.")
+    audit = sub.add_parser("audit", help="Run strict validation, including broken-link errors.")
     audit.add_argument("--vault", default=".")
     audit.add_argument("--json", action="store_true")
     audit.set_defaults(func=cmd_audit)
 
-    doctor = sub.add_parser("doctor", help="Explain local memory readiness.")
+    doctor = sub.add_parser("doctor", help="Check vault Git state, policy alignment, generated layers, and agent files.")
     doctor.add_argument("--vault", default=".")
-    doctor.add_argument("--offline", action="store_true")
+    doctor.add_argument("--offline", action="store_true", help="Check remote-provider permissions in memory.yaml. Environment values are not inspected.")
     doctor.add_argument("--agent", choices=["claude", "codex", "opencode", "pi"])
     doctor.add_argument("--scope", default="project", choices=["project", "user"], help="Agent setup scope to verify.")
     doctor.add_argument("--json", action="store_true")
@@ -167,7 +167,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     setup = sub.add_parser("setup", help="Manual setup helpers for agent integration.")
     setup_sub = setup.add_subparsers(dest="setup_command", required=True)
-    wizard = setup_sub.add_parser("wizard", help="Compatibility alias for mem install.")
+    wizard = setup_sub.add_parser("wizard", help="Run the guided installer.")
     wizard.add_argument("--vault", default=".")
     wizard.add_argument("--dry-run", action="store_true")
     wizard.add_argument("--verbose", action="store_true", help="Include diagnostic setup logs in JSON output. Not needed for normal installs.")
@@ -202,7 +202,7 @@ def build_parser() -> argparse.ArgumentParser:
     search_cmd.add_argument(
         "--knowledge-only",
         action="store_true",
-        help="Return durable wiki pages as top-level results. Cited raw excerpts remain available.",
+        help="Filter top-level results to supported knowledge page types. Cited raw excerpts remain available.",
     )
     search_cmd.add_argument("--explain", action="store_true", help="Include retrieval stages, candidate counts, and index freshness.")
     search_cmd.add_argument("-v", "--verbose", action="count", default=0, help="Show live operation progress. Repeat for the result timeline.")
@@ -334,7 +334,7 @@ def build_parser() -> argparse.ArgumentParser:
     branch_mode.add_argument(
         "--no-branch",
         action="store_true",
-        help="Apply on the current branch (the default; retained for compatibility).",
+        help="Apply on the current branch. This is also the default behavior.",
     )
     ap.add_argument(
         "--skip-dirty-check",
@@ -413,7 +413,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--max-pages",
         type=int,
         default=1,
-        help="Maximum prompt work items. The safe default is one.",
+        help="Maximum prompt work items. The default is one.",
     )
     graph_relationship_audit.add_argument(
         "--prompt",
@@ -461,7 +461,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     graph_propose_relationship.add_argument(
         "--effective-date",
-        help="YYYY-MM-DD boundary between an old assertion and its superseding assertion.",
+        help="YYYY-MM-DD split date between a superseded assertion and its replacement.",
     )
     relationship_rationale = graph_propose_relationship.add_mutually_exclusive_group()
     relationship_rationale.add_argument("--rationale")
@@ -502,7 +502,7 @@ def build_parser() -> argparse.ArgumentParser:
     graph_extraction_status.set_defaults(func=cmd_graph_extraction_status)
     graph_extract_relationships = graph_sub.add_parser(
         "extract-relationships",
-        help="Extract evidence-grounded relationship candidates for review.",
+        help="Extract relationship candidates with source-text evidence for review.",
     )
     graph_extract_relationships.add_argument("--vault", default=".")
     graph_extract_relationships.add_argument(
@@ -569,7 +569,7 @@ def build_parser() -> argparse.ArgumentParser:
     graph_path.add_argument("--active-only", action="store_true")
     graph_path.add_argument("--json", action="store_true")
     graph_path.set_defaults(func=cmd_graph_path)
-    graph_insights_cmd = graph_sub.add_parser("insights", help="Show graph health and centrality insights.")
+    graph_insights_cmd = graph_sub.add_parser("insights", help="Show graph component, degree, and centrality metrics.")
     graph_insights_cmd.add_argument("--vault", default=".")
     graph_insights_cmd.add_argument("--limit", type=int, default=20)
     graph_insights_cmd.add_argument("--layer", choices=sorted(GRAPH_LAYER_CHOICES), help="Graph layer; defaults to retrieval.graph.default_layer.")
@@ -613,7 +613,7 @@ def build_parser() -> argparse.ArgumentParser:
     graph_canvas.add_argument("--json", action="store_true")
     graph_canvas.set_defaults(func=cmd_graph_canvas)
 
-    evaluate = sub.add_parser("evaluate", help="Evaluate memory retrieval quality.")
+    evaluate = sub.add_parser("evaluate", help="Run a labeled retrieval evaluation suite.")
     evaluate_sub = evaluate.add_subparsers(dest="evaluate_command", required=True)
     evaluate_retrieval_cmd = evaluate_sub.add_parser("retrieval", help="Run a labeled retrieval evaluation suite.")
     evaluate_retrieval_cmd.add_argument("--vault", default=".")
@@ -627,7 +627,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     vector = sub.add_parser("vector", help="Vector operations.")
     vector_sub = vector.add_subparsers(dest="vector_command", required=True)
-    vector_enable = vector_sub.add_parser("enable", help="Enable local vector search for a vault.")
+    vector_enable = vector_sub.add_parser("enable", help="Enable a vault vector index and select its embedding provider.")
     vector_enable.add_argument("--vault", default=".")
     vector_enable.add_argument("--backend", default="sqlite-vec", choices=["sqlite", "sqlite-vec"])
     vector_enable.add_argument("--embedder", default="sentence-transformers", choices=["sentence-transformers", "local-hash", "ollama", "openai", "azure-openai", "openai-compatible"])
@@ -641,7 +641,7 @@ def build_parser() -> argparse.ArgumentParser:
     vector_rebuild.add_argument("-v", "--verbose", action="count", default=0, help="Show live rebuild progress. Repeat for the result timeline.")
     vector_rebuild.add_argument("--json", action="store_true")
     vector_rebuild.set_defaults(func=cmd_vector_rebuild)
-    vector_search = vector_sub.add_parser("search", help="Search the local vector index.")
+    vector_search = vector_sub.add_parser("search", help="Search the configured vault vector index.")
     vector_search.add_argument("query")
     vector_search.add_argument("--vault", default=".")
     vector_search.add_argument("--limit", type=int, default=10)
@@ -680,7 +680,7 @@ def build_parser() -> argparse.ArgumentParser:
     obsidian_rebuild.add_argument("--force", action="store_true")
     obsidian_rebuild.add_argument("--json", action="store_true")
     obsidian_rebuild.set_defaults(func=cmd_obsidian_rebuild)
-    obsidian_doctor_cmd = obsidian_sub.add_parser("doctor", help="Check Obsidian view pack health.")
+    obsidian_doctor_cmd = obsidian_sub.add_parser("doctor", help="Check managed Obsidian files and configuration.")
     obsidian_doctor_cmd.add_argument("--vault", default=".")
     obsidian_doctor_cmd.add_argument("--json", action="store_true")
     obsidian_doctor_cmd.set_defaults(func=cmd_obsidian_doctor)
@@ -700,7 +700,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--tool-profile",
         default="standard",
         choices=["minimal", "standard", "full", "proxy"],
-        help="MCP tool set. Standard is the safe default and includes read-only graph tools plus patch validation.",
+        help="MCP tool set. Standard includes retrieval, proposal, relationship, and patch-validation tools.",
     )
     mcp_serve.add_argument("--host", default="127.0.0.1", help="HTTP host bind address.")
     mcp_serve.add_argument("--port", type=int, default=8765, help="HTTP port.")
@@ -775,7 +775,7 @@ def cmd_audit(args: argparse.Namespace) -> dict:
 
 
 def cmd_doctor(args: argparse.Namespace) -> dict:
-    """Check whether a vault and optional agent integration are ready.
+    """Check vault configuration and optional agent integration files.
 
     Args:
         args: Parsed CLI arguments for ``mem doctor``.
@@ -787,7 +787,7 @@ def cmd_doctor(args: argparse.Namespace) -> dict:
 
 
 def cmd_setup_wizard(args: argparse.Namespace) -> dict:
-    """Run the setup wizard compatibility command.
+    """Run the guided setup command.
 
     Args:
         args: Parsed CLI arguments for ``mem setup wizard``.
@@ -1159,7 +1159,7 @@ def cmd_graph_relationship(args: argparse.Namespace) -> dict:
 
 
 def cmd_graph_relationship_audit(args: argparse.Namespace) -> dict:
-    """Audit relationship coverage or render one safe agent prompt.
+    """Audit relationship coverage or render one bounded proposal prompt.
 
     Args:
         args: Parsed CLI arguments for ``mem graph relationship-audit``.
@@ -1670,7 +1670,7 @@ def cmd_obsidian_rebuild(args: argparse.Namespace) -> dict:
 
 
 def cmd_obsidian_doctor(args: argparse.Namespace) -> dict:
-    """Check Obsidian view pack health.
+    """Check managed Obsidian files and configuration.
 
     Args:
         args: Parsed CLI arguments for ``mem obsidian doctor``.

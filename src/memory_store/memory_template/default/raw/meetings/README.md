@@ -1,3 +1,3 @@
 # Meetings
 
-Raw meeting notes and transcripts.
+Store normalized meeting-note and transcript evidence pages in this folder.

@@ -1,4 +1,4 @@
-"""Readiness checks for vaults, offline operation, and agent integration."""
+"""Checks for vault structure, configured features, and agent integration files."""
 
 from __future__ import annotations
 
@@ -21,11 +21,11 @@ def run_doctor(
     setup_scope: str = "project",
     home_path: str | Path | None = None,
 ) -> dict[str, Any]:
-    """Run local readiness checks for a vault.
+    """Run configured checks for a vault.
 
     Args:
         vault_path: Path to a memory vault.
-        offline: Include local-only provider checks when true.
+        offline: Check remote-provider permissions in ``memory.yaml`` when true.
         agent: Optional agent name to verify.
         setup_scope: Agent setup scope to check, either ``project`` or ``user``.
         home_path: Optional home directory override for tests.
@@ -69,7 +69,14 @@ def run_doctor(
         if config.get("retrieval", {}).get("enable_graph", False):
             checks.append(feature_check("graph", check_graph(root)))
         if offline:
-            checks.append(check("offline_mode", local_only_config(config), "No remote providers are configured.", "Remote provider configuration was detected."))
+            checks.append(
+                check(
+                    "remote_provider_config",
+                    local_only_config(config),
+                    "memory.yaml does not grant remote provider permission.",
+                    "memory.yaml grants remote provider permission.",
+                )
+            )
 
     if agent:
         checks.append(agent_check(root, agent, setup_scope=setup_scope, home_path=home))
@@ -212,18 +219,24 @@ def denied_paths_excluded(config: dict[str, Any]) -> bool:
 
 
 def local_only_config(config: dict[str, Any]) -> bool:
-    """Return whether the vault has no configured remote providers.
+    """Return whether ``memory.yaml`` omits remote-provider permission.
 
     Args:
         config: Loaded vault configuration.
 
     Returns:
-        ``True`` when hosted providers and external embeddings are disabled.
+        ``True`` when vector and extraction settings do not permit a remote
+        endpoint. Process environment values are outside this check.
     """
 
-    providers = config.get("providers", {})
     retrieval = config.get("retrieval", {})
-    return not providers.get("hosted") and not retrieval.get("external_embeddings", False)
+    vector = retrieval.get("vector", {}) if isinstance(retrieval, dict) else {}
+    extraction = config.get("extraction", {})
+    return not bool(
+        (isinstance(vector, dict) and vector.get("allow_remote"))
+        or (isinstance(retrieval, dict) and retrieval.get("external_embeddings_allowed"))
+        or (isinstance(extraction, dict) and extraction.get("allow_remote"))
+    )
 
 
 def agent_check(root: Path, agent: str, setup_scope: str = "project", home_path: Path | None = None) -> dict[str, Any]:

@@ -2,7 +2,7 @@
 id: preference_<subject>_<slug>
 type: preference
 scope: general
-status: active
+status: draft
 title: <Preference>
 subject: user
 created: <YYYY-MM-DD>
@@ -20,7 +20,7 @@ review_after: null
 
 # <Preference>
 
-## Preference
+## Details
 
 ## Evidence
 

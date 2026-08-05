@@ -1,3 +1,3 @@
 # Articles
 
-Raw article notes and saved article text.
+Store normalized article evidence pages in this folder.

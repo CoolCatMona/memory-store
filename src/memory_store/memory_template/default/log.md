@@ -1,3 +1,3 @@
 # Memory Log
 
-Append applied patch entries here.
+`mem apply-patch` appends successful proposal application records below.

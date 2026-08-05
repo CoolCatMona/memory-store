@@ -15,4 +15,4 @@ relationships: []
 
 # <Source title>
 
-Raw source content goes here.
+Normalized source content goes here.

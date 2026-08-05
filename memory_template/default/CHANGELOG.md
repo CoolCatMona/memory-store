@@ -1,9 +1,8 @@
 # Changelog
 
-Track changes to the vault structure, schema, policy, templates, and tooling configuration here.
+Record vault schema, policy, template, and tooling changes in this file.
 
-Ordinary memory additions are recorded in `log.md` when `mem apply-patch` applies a reviewed patch.
+`log.md` records successful proposal applications for ordinary durable-note
+changes.
 
 ## Unreleased
-
-- Initial vault scaffold.

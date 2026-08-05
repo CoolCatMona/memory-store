@@ -1,3 +1,3 @@
 # Questions
 
-Open questions and unresolved threads.
+Store open questions and unresolved investigation records in this folder.

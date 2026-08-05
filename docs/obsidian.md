@@ -1,83 +1,107 @@
-# Obsidian View Pack
+# Obsidian view pack
 
-Obsidian is optional. Memory Store works with any editor because the vault is plain Markdown.
+The Obsidian view pack creates navigation files from a Memory Store vault. The vault remains Markdown with YAML frontmatter.
 
-The Obsidian view pack adds generated navigation files that make a vault easier to browse:
+Obsidian is an optional viewer for these files.
 
-- `views/Memory Home.md`
-- `views/*.base`
-- `canvases/*.canvas`
-- `.memory/obsidian/view-pack.yaml`
-- `.memory/obsidian/generated-manifest.json`
+## Generated files
 
-It does not write `.obsidian/` by default.
+`mem obsidian init` writes these file groups:
 
-`Patch Queue.base` shows only proposals whose lifecycle is still `pending`. Resolved proposals remain available in `Patch History.base`, so audit history stays visible without making old retries look actionable.
+| Path | Content |
+|---|---|
+| `views/Memory Home.md` | Links to the generated views and overview canvases. |
+| `views/*.base` | Tables for memory types, review dates, sources, candidates, and patch lifecycle. |
+| `canvases/*.canvas` | Vault, patch, source, and typed-graph diagrams. |
+| `.memory/obsidian/view-pack.yaml` | View-pack name, vault scope, and generator identifier. |
+| `.memory/obsidian/generated-manifest.json` | SHA-256 hashes for generated files. |
 
-Obsidian's native Graph View displays explicit Markdown links. It does not display Memory Store typed frontmatter edges as native edges.
+The `.base` files use [Obsidian Bases](https://obsidian.md/help/bases). The `.canvas` files use [Obsidian Canvas](https://obsidian.md/help/plugins/canvas).
 
-Typed fields include `sources`, `related_pages`, `owners`, `supersedes`, and `relationships`. Memory Store builds these fields into its internal graph.
+Memory Store writes view-pack files below `views/`, `canvases/`, and `.memory/obsidian/`.
 
-Open `Graph Overview.canvas` for a generated typed view. Its directional labels include predicates such as `CITES`, `IS_FOR`, and `OWNED_BY`.
+## Create and check the view pack
 
-Use a page-centered Canvas when the overview is too large. See [Focused typed Canvas](#focused-typed-canvas).
-
-## Filter The Native Graph
-
-Raw evidence and patch files can make Obsidian's native graph difficult to read. Use this Graph View filter for durable wiki pages:
-
-```text
-path:"wiki/"
-```
-
-Alternatively, exclude operational areas:
-
-```text
--path:"raw/" -path:"inbox/" -path:".generated/"
-```
-
-The filter changes only the current Obsidian display. It does not change files, graph indexes, or search results.
-
-An isolated native node can still have typed internal relationships. Check the Memory Store graph before you add an edge.
-
-## Create Views
+Create the files:
 
 ```sh
 mem obsidian init --vault <vault>
 ```
 
-Rebuild later:
+Rebuild the files from current vault data:
 
 ```sh
 mem obsidian rebuild-views --vault <vault>
 ```
 
-Check health:
+Check the manifest, generated hashes, and vault validation result:
 
 ```sh
 mem obsidian doctor --vault <vault>
 ```
 
-Open the vault with Obsidian:
+The doctor result uses these status values:
+
+- `pass`: the manifest exists, registered files match, `.obsidian/` is absent, and vault validation passes.
+- `warn`: the manifest is absent, a registered file differs, or `.obsidian/` exists.
+- `fail`: vault validation fails.
+
+The doctor command runs vault validation. Validation writes `.generated/reports/lint-report.json`.
+
+## Open the vault
+
+Print the Obsidian URI for the vault:
 
 ```sh
 mem obsidian open --vault <vault>
 ```
 
-Use `--launch` to ask the OS to open the generated Obsidian URI.
+Ask the operating system to open that URI:
 
-## Focused Typed Canvas
+```sh
+mem obsidian open --vault <vault> --launch
+```
 
-Create a local graph around one page:
+The command returns the URI in its result.
+
+## Use the generated views
+
+The generated Bases select files through frontmatter and path filters.
+
+Examples include:
+
+- `All Memory.base`: files below `wiki/`.
+- `Active Decisions.base`: pages with type `decision` and status `active`.
+- `Candidates.base`: pages with status `candidate`.
+- `Patch Queue.base`: proposals with lifecycle `pending`.
+- `Patch History.base`: proposals with lifecycle `applied`, `superseded`, or `rejected`.
+- `Stale Or Review.base`: pages with a non-null `review_after` value.
+
+The generated overview canvases show these subjects:
+
+- Vault areas and navigation.
+- Patch proposal, approval, and commit stages.
+- Source, candidate, and wiki stages.
+- Typed relationships around one graph node.
+
+`Graph Overview.canvas` uses the generated Memory Store graph. Its edge labels contain relationship predicates.
+
+Obsidian Graph View uses Obsidian internal links. It does not represent plain Memory Store relationship identifiers as native edges.
+
+See [Graph visualization](graph-visualization.md#obsidian-graph-view-and-memory-store-graphs) for native Graph View filters and projection behavior.
+
+## Create a page-centered Canvas
+
+Create a Canvas around one page:
 
 ```sh
 mem graph canvas wiki/projects/example.md --vault <vault> \
   --depth 2 --limit 50 --projection knowledge
 ```
 
-The `knowledge` projection excludes raw evidence and patch nodes. The Canvas includes active relationship assertions by default.
+Add `--include-inactive` to include non-active assertions.
 
-Add `--include-inactive` to include historical assertions. Use a vault-relative output path for a stable Canvas name:
+Set the output path below `canvases/` when the workflow requires a specified filename:
 
 ```sh
 mem graph canvas wiki/projects/example.md --vault <vault> \
@@ -85,47 +109,41 @@ mem graph canvas wiki/projects/example.md --vault <vault> \
   --output canvases/example-knowledge.canvas --open
 ```
 
-The command refuses to replace an existing output file by default. Add `--force` only after you inspect that file.
+The command returns `modified_graph_canvas` when the target has different content. Add `--force` to replace that target.
 
-Use `provenance` when the Canvas must show raw evidence nodes. Use `audit` for indexed audit context.
+See [Graph visualization](graph-visualization.md#create-a-page-centered-canvas) for output-path, layer, projection, and overwrite behavior.
 
-Proposal directories stay outside the internal graph. Use Patch Queue and Patch History to inspect them.
+## Generated-file overwrite control
 
-The Canvas keeps edge labels short. Inspect the complete fact properties with a graph query:
+The manifest stores the generated content hash for each registered view and Canvas file.
 
-```sh
-mem graph related wiki/projects/example.md --vault <vault> \
-  --layer memory --projection knowledge --json
-```
+During rebuild, Memory Store compares each current file with its registered hash.
 
-See [Graph visualization](graph-visualization.md) for all layers, projections, and GraphML export instructions.
+If a registered file changed, rebuild returns `modified_generated_view` and leaves that file unchanged.
 
-## Overwrite Rules
+This comparison requires a hash entry in the current manifest.
 
-The view pack records generated file hashes in:
+If the manifest has no entry for a generated path, rebuild can replace different content at that path.
 
-```text
-.memory/obsidian/generated-manifest.json
-```
-
-If a generated file was edited by hand, rebuild stops instead of overwriting it:
-
-```sh
-mem obsidian rebuild-views --vault <vault>
-```
-
-Use `--force` when you intentionally want to regenerate those files:
+Use `--force` to replace changed registered files with generated content:
 
 ```sh
 mem obsidian rebuild-views --vault <vault> --force
 ```
 
-## Safety Model
+If a registered file is missing, rebuild creates it. If generated content is unchanged, rebuild reports that file as unchanged.
 
-- The view pack is a reader layer.
-- It never makes Obsidian canonical.
-- It uses relative vault paths.
-- It does not expose denied paths.
-- It does not apply patches or edit durable wiki pages.
+Keep manually maintained Canvas files under names that the view pack does not generate.
 
-Review and apply memory changes with the normal patch workflow.
+## Durable changes
+
+Use view-pack commands for generated navigation files and their manifest.
+
+Use the patch workflow for durable wiki page and relationship changes:
+
+```sh
+mem validate-patch <patch-id> --vault <vault>
+mem apply-patch <patch-id> --vault <vault>
+```
+
+See [Usage](usage.md#propose-a-durable-note) for proposal and application behavior.

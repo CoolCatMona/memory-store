@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "memory-store"
 version = "0.1.0"
-description = "Local-first, Git-backed Markdown memory vault tooling for AI agents."
+description = "Markdown memory vault tooling with optional Git-backed reviewed writes."
 requires-python = ">=3.10"
 readme = "README.md"
 authors = [{ name = "Memory Store Maintainers" }]

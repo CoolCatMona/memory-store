@@ -1,22 +1,7 @@
+# This preset supplies initial values. Review them for the vault policy.
 vault:
   profile: work
   scope: work
 memory:
   default_sensitivity: internal
   require_sources_for_facts: true
-  require_sources_for_work_decisions: true
-writes:
-  allow_auto_apply_low_risk: false
-access:
-  denied_paths:
-    - restricted
-    - credentials
-    - HR
-    - legal
-    - compensation
-  excluded_from_index:
-    - restricted
-    - credentials
-    - HR
-    - legal
-    - compensation

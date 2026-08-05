@@ -2,7 +2,7 @@
 id: person_<slug>
 type: person
 scope: general
-status: active
+status: draft
 title: <Name>
 created: <YYYY-MM-DD>
 updated: <YYYY-MM-DD>

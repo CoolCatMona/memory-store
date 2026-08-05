@@ -67,23 +67,23 @@ def test_json_merge_preserves_exact_text_when_configuration_is_current() -> None
     assert merge_json(existing, generated) == existing
 
 
-def test_claude_instructions_use_note_proposals_for_normal_writes(tmp_path: Path) -> None:
-    """Direct normal Claude writes through the structured note proposal paths."""
+def test_claude_instructions_use_note_proposals_for_single_page_writes(tmp_path: Path) -> None:
+    """Direct one-page Claude writes through the structured note proposal paths."""
     instructions = claude_block("mcp", tmp_path)
 
     assert "`memory_propose_note`" in instructions
     assert "`mem propose-note" in instructions
-    assert "normal durable memory changes" in instructions
+    assert "one durable memory page" in instructions
     assert "`mem propose --vault" not in instructions
 
 
-def test_pi_instructions_use_note_proposals_for_normal_writes(tmp_path: Path) -> None:
-    """Direct normal Pi writes through the structured note proposal paths."""
+def test_pi_instructions_use_note_proposals_for_single_page_writes(tmp_path: Path) -> None:
+    """Direct one-page Pi writes through the structured note proposal paths."""
     instructions = pi_readme("mcp-adapter", tmp_path)
 
     assert "`memory_propose_note`" in instructions
     assert "`mem propose-note" in instructions
-    assert "normal durable memory changes" in instructions
+    assert "one durable memory page" in instructions
     assert "`mem propose --vault" not in instructions
 
 
@@ -94,5 +94,5 @@ def test_generated_agent_instructions_explain_relationship_lifecycle(tmp_path: P
 
     assert "stable `relationship_id`" in instructions
     assert "Model-assisted relationship extraction returns candidates only" in instructions
-    assert "Never edit Kuzu" in instructions
+    assert "Do not edit Kuzu" in instructions
     assert "`mem graph relationships" in instructions

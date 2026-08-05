@@ -1,3 +1,3 @@
 # Imports
 
-General imported source material.
+Store normalized evidence pages without a more specific source category here.

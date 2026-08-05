@@ -1,3 +1,3 @@
 # Documents
 
-Raw document imports and normalized document notes.
+Store normalized document evidence pages in this folder.

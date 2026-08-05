@@ -1,3 +1,4 @@
-# Raw Sources
+# Source pages
 
-Raw files preserve source material. Existing raw files should not be edited by agents after ingestion.
+This folder contains normalized evidence pages. Ingestion records source
+metadata and an input hash. It does not preserve the original input file.

@@ -1,120 +1,141 @@
-# Graph Visualization
+# Graph visualization
 
-Memory Store has two graph views. They show different relationship sets.
+Memory Store provides generated graph projections and Obsidian Canvas files. Obsidian also provides its own Graph View for note links.
 
-- Obsidian Graph View reads explicit Markdown links.
-- Memory Store reads typed frontmatter relationships and generated code relationships.
+Markdown and YAML frontmatter remain the durable records. Graph exports and Canvas files are generated outputs.
 
-Markdown and YAML frontmatter remain the source of truth. Every graph file and Canvas file is a disposable view.
+## Obsidian Graph View and Memory Store graphs
 
-## Choose The Correct View
+Obsidian Graph View shows internal links between notes. See the [Obsidian Graph View documentation](https://obsidian.md/help/plugins/graph).
 
-Use Obsidian Graph View for quick Markdown navigation. Use a Memory Store projection for typed relationship analysis.
+Memory Store also indexes typed frontmatter fields. These fields include `sources`, `owners`, `supersedes`, and `relationships`.
 
-Obsidian does not display typed frontmatter edges as native graph edges. These fields include `sources`, `owners`, `supersedes`, and `relationships`.
+Memory Store fields use identifiers and vault-relative paths. They do not become Obsidian internal links unless a page also contains those links.
 
-Thus, the native graph can show a page as isolated when the internal graph connects it through typed edges.
-
-The native graph can also show raw evidence and patch files. These files can make the view difficult to read.
-
-Use this native graph filter to show durable wiki pages:
+Use this Obsidian search filter to show files below `wiki/`:
 
 ```text
 path:"wiki/"
 ```
 
-Alternatively, exclude operational areas:
+Use this filter to exclude source, proposal, and generated directories:
 
 ```text
 -path:"raw/" -path:"inbox/" -path:".generated/"
 ```
 
-These filters only change the Obsidian display. They do not change memory or search behavior.
+These filters change the Obsidian display. They do not change vault files, generated indexes, or search results.
 
-Use a separate result filter for normal Memory Store recall:
+Use this command to restrict Memory Store top-level search results to durable knowledge types:
 
 ```sh
 mem search "query" --vault <vault> --knowledge-only --json
 ```
 
-This option keeps cited evidence excerpts. Omit it when raw source pages must appear as direct results.
+The result can still include source excerpts cited by a returned wiki page. See [Usage](usage.md#search) for search mode behavior.
 
-## Understand Layers And Projections
+## Graph layers
 
-A layer selects a graph domain. A projection selects node roles inside that domain.
+A layer selects a graph data domain.
 
-Graph layers are:
-
-| Layer | Content |
+| Layer | Selected nodes |
 |---|---|
-| `memory` | Vault pages and their relationships |
-| `code` | Attached source-code nodes and relationships |
-| `all` | Memory and code content |
+| `memory` | Nodes created from vault content and memory relationships. |
+| `code` | Nodes created from configured source-code repositories. |
+| `all` | Memory and code nodes. |
 
-Graph projections are:
+`find`, `related`, `path`, and `insights` use `retrieval.graph.default_layer` when `--layer` is omitted.
 
-| Projection | Content |
+`mem graph export` defaults to `--layer all`. `mem graph canvas` defaults to `--layer memory`.
+
+## Graph projections
+
+A projection selects node roles within the selected layer.
+
+| Projection | Selected nodes |
 |---|---|
-| `knowledge` | Durable knowledge pages, generated identity nodes, and their direct typed relationships |
-| `provenance` | Knowledge pages, raw evidence, and citation relationships |
-| `audit` | Indexed audit nodes with their direct knowledge context |
-| `code` | Attached source-code nodes and relationships |
-| `all` | Every available graph role |
+| `knowledge` | Knowledge-role pages and generated identity nodes. |
+| `provenance` | Knowledge nodes and raw evidence nodes. |
+| `audit` | Audit nodes and knowledge nodes directly connected to them. |
+| `code` | Source-code nodes. |
+| `all` | All node roles in the selected layer. |
 
-Use the `knowledge` projection for normal concept and decision analysis. It removes raw evidence and patch nodes from that view.
+An edge remains in a projection only when both endpoint nodes remain.
 
-Use the `provenance` projection to inspect evidence paths. Use `audit` for indexed audit context, such as `log.md`.
+`--active-only` keeps edges whose relationship status is `active`. A missing status is treated as `active`.
 
-Memory Store does not index proposal directories. Proposal files can appear only in Obsidian's native file graph.
+Layer, projection, and active-status selection do not change the generated graph. The command applies them after it loads that graph.
 
-The `--active-only` option removes inactive relationship assertions. It does not change their durable Markdown records.
+## Query a projection
 
-Layer and projection options change only the returned view. They do not change the index or normal search behavior.
+Read active knowledge relationships for one page:
 
-The current command loads the generated graph before it applies these filters. The filters reduce output size and rendering work.
+```sh
+mem graph related wiki/decisions/example.md --vault <vault> \
+  --layer memory --projection knowledge --active-only --json
+```
 
-They do not reduce the initial graph loading time or peak memory use. Measure that cost separately when the code graph is large.
+Include raw evidence nodes with the provenance projection:
 
-## Export A Focused Graph
+```sh
+mem graph related wiki/decisions/example.md --vault <vault> \
+  --layer memory --projection provenance --active-only --json
+```
 
-Create a focused JSON export:
+The command returns an error when the selected center node is outside the requested layer or projection.
+
+## Export a graph
+
+Create a JSON export:
 
 ```sh
 mem graph export --vault <vault> --format json \
   --layer memory --projection knowledge --active-only
 ```
 
-Create a focused GraphML export for Gephi, Cytoscape, or another GraphML reader:
+Create a GraphML export:
 
 ```sh
 mem graph export --vault <vault> --format graphml \
   --layer memory --projection knowledge --active-only
 ```
 
-The export includes only edges whose two endpoints remain in the selected view.
+Use the GraphML output with a GraphML consumer.
 
-The old export behavior remains the default. Without selection options, export uses `all`, `all`, and includes inactive assertions.
-
-This command therefore keeps its previous result shape:
+When selection options are absent, export uses layer `all` and projection `all`. It also includes non-active assertions.
 
 ```sh
 mem graph export --vault <vault> --format graphml
 ```
 
-## Create A Page-Centered Canvas
+## Create a page-centered Canvas
 
-Create a small Obsidian Canvas around one durable page:
+Create an Obsidian Canvas around one graph node:
 
 ```sh
 mem graph canvas wiki/projects/example.md --vault <vault> \
   --depth 2 --limit 50 --projection knowledge
 ```
 
-The Canvas uses directional edges with predicate labels. File nodes open their related Markdown pages in Obsidian.
+The command uses these defaults:
 
-The Canvas includes active relationships by default. Add `--include-inactive` when historical assertions are necessary.
+- Layer: `memory`.
+- Projection: `knowledge`.
+- Depth: `2`.
+- Node limit: `50`, including the center node.
+- Relationship status: active only.
 
-Use a vault-relative output path when you need a stable file name:
+Add `--include-inactive` to include superseded, contradicted, and expired assertions.
+
+The generated Canvas uses file nodes for Markdown pages. Other graph nodes use text nodes.
+
+Edges point from relationship subject to target. Each edge label contains the predicate names for that direction.
+
+For example, `decision --IS_FOR--> project` states that the decision applies to the project.
+
+When `--output` is absent, the command creates a name below `canvases/` from the center node identifier.
+
+Specify a vault-relative output path when the filename is part of a workflow:
 
 ```sh
 mem graph canvas wiki/projects/example.md --vault <vault> \
@@ -122,42 +143,45 @@ mem graph canvas wiki/projects/example.md --vault <vault> \
   --output canvases/example-knowledge.canvas
 ```
 
-Add `--open` to open the finished Canvas. Add `--force` only when you intend to replace its current file.
+The output must meet these conditions:
 
-Memory Store refuses an unsafe overwrite without `--force`. Keep hand-edited Canvas files under a different name.
+- It must stay inside the vault.
+- It must be below `canvases/`.
+- It must use the `.canvas` extension.
 
-Use a small depth first. A depth of one or two usually gives a readable local view.
+If the target file has identical content, the command reports `unchanged`.
 
-Use the `provenance` projection when you must include evidence:
+If the target contains different content, the command returns `modified_graph_canvas`. Add `--force` to replace that file.
 
-```sh
-mem graph canvas wiki/decisions/example.md --vault <vault> \
-  --depth 2 --limit 50 --projection provenance
-```
-
-## Read Direction And Detail
-
-An arrow points from the relationship subject to its target. Its label is the typed predicate.
-
-For example, `decision --IS_FOR--> project` means that the decision applies to the project.
-
-Canvas labels stay short. Use a graph query to inspect statements, evidence, confidence, and validity dates:
+Add `--open` to launch the generated file through an Obsidian URI:
 
 ```sh
-mem graph related wiki/decisions/example.md --vault <vault> \
-  --layer memory --projection knowledge --json
+mem graph canvas wiki/projects/example.md --vault <vault> \
+  --projection knowledge --open
 ```
 
-Use the provenance projection when the query must include raw evidence nodes:
+See [Obsidian view pack](obsidian.md) for the other generated Obsidian files.
+
+## Inspect relationship details
+
+Canvas edge labels contain predicate names. They do not contain the complete factual assertion.
+
+Use a graph query to read statement, evidence, confidence, validity, status, and supersession fields:
 
 ```sh
 mem graph related wiki/decisions/example.md --vault <vault> \
   --layer memory --projection provenance --json
 ```
 
-## Diagnose An Unexpected View
+Use the relationship command when you know the assertion identifier:
 
-Run these checks before you change durable pages:
+```sh
+mem graph relationship <relationship-id> --vault <vault> --json
+```
+
+## Diagnose a graph view
+
+Run these checks before you change a relationship assertion:
 
 ```sh
 mem validate --vault <vault>
@@ -165,8 +189,8 @@ mem graph check --vault <vault>
 mem graph lint --vault <vault> --json
 ```
 
-An isolated Obsidian node does not prove that the internal node is isolated. Check the typed graph before you add a relationship.
+An isolated node in Obsidian Graph View can still have Memory Store relationships. Check the generated graph before you create another assertion.
 
-Do not add a relationship only to remove a visual orphan. Add only a relationship that the page and its evidence support.
+Create a relationship only when the source page and cited evidence support it.
 
-See [Relationship enrichment](relationship-enrichment.md) for the conservative audit workflow.
+See [Relationship enrichment](relationship-enrichment.md) for audit and proposal controls.

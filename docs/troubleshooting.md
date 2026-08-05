@@ -1,92 +1,165 @@
 # Troubleshooting
 
-## `mem` Is Not Found
+Use the error code from `--json` output when the command provides one. The sections below use those codes where available.
 
-Install the tool from the repository with `uv`:
+## `mem` is not found
+
+Install the CLI from the Memory Store checkout:
 
 ```sh
 uv tool install ".[all-local]"
 uv tool update-shell
 ```
 
-You can also run the CLI directly from the repository without installing it:
+Start a new terminal if the current shell does not contain the updated executable path.
+
+Run the CLI from the checkout without tool installation:
 
 ```sh
 uv run mem validate --vault .
 ```
 
-If `mem` exists but still shows an older command shape after a local update, rebuild the installed package from the checkout:
+## The installed command differs from the checkout
+
+Rebuild the installed package from the current checkout:
 
 ```sh
 uv tool install ".[all-local]" --force --reinstall-package memory-store
 ```
 
-Then start a new terminal or agent session. Existing stdio MCP processes keep running the code they started with.
+Start a new terminal after installation.
 
-## Validation Fails For Missing Sources
+Restart the MCP client when it uses stdio. A running stdio process continues to use the code loaded at process start.
 
-Durable active pages need source paths when the vault policy requires sources. Add a valid raw source path or keep the page in `draft` or `candidate` status.
+## Validation reports missing sources
 
-Sources must point inside the vault. Prefer importing or creating a note under `raw/` and citing that path from `sources`.
+Pages outside `draft` and `candidate` require source paths when the vault policy requires sources.
 
-## Validation Fails For Missing Frontmatter
+Add a vault-relative source path that exists and is not denied. Ingestion stores
+normalized evidence below `raw/` in a generated vault.
 
-Durable wiki pages need YAML frontmatter. Start from the closest file in `templates/` and keep the required fields: `id`, `type`, `scope`, `title`, `status`, `created`, `updated`, `last_verified`, `confidence`, `sensitivity`, and `sources`.
+Keep the page in `draft` or `candidate` state when the evidence requirements are not complete.
 
-## `validate-patch` Says The Diff Is Invalid
+Run validation again:
 
-`changes.diff` should be a unified Git diff, not a Markdown note, summary, or pasted final file. Generate a diff from the vault root when possible:
+```sh
+mem validate --vault <vault>
+```
+
+## Validation reports missing frontmatter
+
+Durable wiki pages require YAML frontmatter.
+
+Start from the matching file below `templates/`. Keep these required fields:
+
+- `id`
+- `type`
+- `scope`
+- `title`
+- `status`
+- `created`
+- `updated`
+- `last_verified`
+- `confidence`
+- `sensitivity`
+- `sources`
+
+Run `mem validate --vault <vault>` after the change.
+
+## `validate-patch` reports an invalid diff
+
+`changes.diff` must contain a unified Git diff or a complete Codex `apply_patch` block.
+
+Create a diff for a modified tracked file from the vault root:
 
 ```sh
 git diff -- wiki/concepts/example.md > changes.diff
 ```
 
-For a new file, the diff should include headers like `diff --git a/path b/path` and `+++ b/path`.
+A unified diff contains file headers such as `diff --git`, `---`, and `+++`.
 
-Codex `apply_patch`-style blocks are also valid when they start with `*** Begin Patch` and contain file add, update, delete, or move operations. If validation still fails, check that the operation context matches the current file contents.
+A Codex patch block starts with `*** Begin Patch`. It contains an add, update, delete, or move operation.
 
-`mem propose-note`, `mem propose`, and `mem validate-patch` normalize patch files to LF line endings. If an older proposal was written by another tool with CRLF endings, run `mem validate-patch` again before applying it.
+Check that each context line still matches the target file. Then run:
 
-## A Patch ID Looks Like A Directory
+```sh
+mem validate-patch <patch-id> --vault <vault>
+```
 
-That is expected. Patch proposals live under `inbox/proposed-patches/<patch-id>/`.
+Proposal creation and patch validation normalize patch text to UTF-8 with LF line endings.
 
-- `patch.md` is the review summary.
-- `changes.diff` is the diff that validation and apply use.
-- `patch.yaml` is metadata.
-- `validation.json` is the latest validation result.
+## A patch identifier names a directory
 
-## `apply-patch` Reports A Dirty Working Tree
+Each proposal uses this directory structure:
 
-Unrelated untracked files should not block patch application. Tracked edits inside the vault but outside the patch still block because applying over them would make rollback unclear. Commit, stash, or move those tracked vault edits before applying the patch.
+```text
+inbox/proposed-patches/<patch-id>/
+```
 
-Current-branch apply is the default. `--no-branch` is retained for compatibility, and `--branch` is an opt-in intended for a dedicated worktree. Neither option bypasses dirty-working-tree checks.
+The directory contains:
 
-If you have reviewed the dirty files and they are unrelated, use the explicit escape hatch:
+- `patch.md`: review summary.
+- `changes.diff`: proposed file changes.
+- `patch.yaml`: proposal metadata and lifecycle.
+- `validation.json`: latest validation result.
+
+Pass the directory name as the patch identifier:
+
+```sh
+mem validate-patch <patch-id> --vault <vault>
+```
+
+## Apply reports `dirty_working_tree`
+
+Patch application checks tracked working-tree changes outside the proposal.
+
+Commit, stash, or move the reported files before application.
+
+The check ignores these paths:
+
+- `.generated/`.
+- `.obsidian/`.
+- Registered Obsidian view-pack files.
+- Patch proposal directories.
+- Untracked files that are not patch targets.
+
+Patch application uses the current branch unless configuration or `--branch` requests branch creation.
+
+Use `--branch` only when the caller has a dedicated Git worktree.
+
+After you inspect every reported path, this option skips the unrelated tracked-file check:
 
 ```sh
 mem apply-patch <patch-id> --vault <vault> --skip-dirty-check
 ```
 
-This still validates the patch and lets Git reject real conflicts. It only skips the pre-apply dirty-tree guard.
+This option does not skip target freshness, proposal validation, or Git conflict checks.
 
-Generated `.generated/`, Obsidian view-pack, and unrelated untracked files do not count as durable dirt.
+## An operation reports `vault_busy`
 
-## An Operation Reports `vault_busy`
+The requested vault lock remained held until `writes.concurrency.lock_timeout_seconds` expired.
 
-Another agent is applying a patch or rebuilding the same generated layer. Memory Store waits before returning this retryable error, so a timeout usually means a long vector or graph rebuild is still active. Check `.generated/mcp.log` for operation progress, wait, and retry.
+The error result contains the lock name, wait duration, retry flag, and available owner metadata.
 
-Do not delete `.generated/locks/` while MCP or CLI processes are running. If every agent and `mem` process has stopped, stale owner JSON is harmless; the operating-system lock, not the JSON file, controls ownership.
+Wait for the named operation to finish. Then run the command again.
 
-## Apply Reports `stale_patch_targets`
+Do not delete files below `.generated/locks/` while a Memory Store process is running.
 
-One of the proposal's own files changed after the proposal was created. Read the current target, regenerate the proposal, and review the new diff. This check is independent of the dirty-tree guard and cannot be bypassed with `--skip-dirty-check`.
+The operating-system lock controls ownership. The adjacent JSON file contains owner metadata.
 
-## Doctor Reports A Nested Parent Worktree
+## Apply reports `stale_patch_targets`
 
-A vault may be stored inside another project directory, but it must still be its own Git root. Inheriting only the parent project's worktree is invalid because vault status, patches, commits, and rollback would no longer have an independent boundary.
+At least one patch target changed after proposal creation.
 
-Initialize Git from the vault directory, then rerun doctor:
+Read each reported target. Regenerate the proposal from the current content, and review the new diff.
+
+`--skip-dirty-check` does not bypass this check.
+
+## Doctor reports a nested parent worktree
+
+The vault path resolves inside a parent Git worktree but does not have its own Git root.
+
+Initialize Git from the vault directory:
 
 ```sh
 cd <vault>
@@ -94,24 +167,32 @@ git init -b main
 mem doctor --vault .
 ```
 
-`mem init` creates a vault-local repository even when a parent worktree exists. Do not use `--skip-dirty-check` to work around a missing vault repository; that flag is only for reviewed, unrelated tracked edits inside a valid vault worktree.
+Vault patch status, commits, and rollback then use the vault repository.
 
-## Windows PowerShell Encoding Or Patch Issues
+`--skip-dirty-check` does not replace the vault repository requirement.
 
-Memory Store writes proposal files as UTF-8 with LF line endings. On older Windows PowerShell sessions, set UTF-8 mode before running manual patch commands if output looks garbled or non-ASCII paths fail:
+## PowerShell output or patch text has encoding errors
+
+Set Python input and output encoding before manual patch commands:
 
 ```powershell
 $env:PYTHONUTF8 = "1"
 $env:PYTHONIOENCODING = "utf-8"
 ```
 
-Windows PowerShell 5.1 does not support every PowerShell 7 encoding name, including `utf8NoBOM`. Prefer `mem propose-note` for normal writes, or `mem propose --diff-file ...` for an advanced prebuilt diff.
+Use `mem propose-note` for a structured note proposal:
 
-If Git is discovering a parent repository, initialize the vault as its own Git root. Setting `GIT_DIR=NUL` is a diagnostic for manual commands, not a normal Memory Store setup step.
+```sh
+mem propose-note --vault <vault> --title "Example" --type concept --content "Example content."
+```
 
-## Search Finds Nothing
+Use `mem propose --diff-file <path>` for a prepared UTF-8 diff.
 
-`mem search` checks the catalog and repairs it when it is missing or stale. If results are still unexpected, inspect and rebuild explicitly:
+## Search returns no results
+
+`mem search` checks the catalog before retrieval. It rebuilds the catalog when freshness checks fail.
+
+Inspect the catalog and repeat the query:
 
 ```sh
 mem index check --vault <vault>
@@ -119,57 +200,134 @@ mem index rebuild --vault <vault>
 mem search "expected phrase" --vault <vault> --json
 ```
 
-Vector and graph query commands do the same freshness repair for their enabled layers. Use `mem vector doctor --vault <vault>` or `mem graph check --vault <vault>` when an optional dependency or configuration may be the problem.
+If full-text search still returns no result, check the query, denied paths, excluded paths, and metadata filters.
 
-## Local-Only Vector Search Cannot Find The Model
+Check an enabled vector layer with:
 
-`MEMORY_LOCAL_ONLY=1` prevents SentenceTransformers from downloading models. Install the configured model into the local cache once, then check the vector layer:
+```sh
+mem vector doctor --vault <vault>
+```
+
+See [Generated indexes](indexes.md) for freshness and retrieval configuration.
+
+## Local-only vector search cannot find the model
+
+`MEMORY_LOCAL_ONLY=1` passes `local_files_only=True` to SentenceTransformers.
+
+Install the configured model into the local cache:
 
 ```sh
 mem vector model install BAAI/bge-small-en-v1.5
 mem vector doctor --vault <vault>
 ```
 
-Generated MCP configs set local-only mode so a background MCP search cannot start an unexpected model download.
+Generated MCP configurations set `MEMORY_LOCAL_ONLY=1`.
 
-## Git Hook Cannot Find `mem`
+If the configured model name differs, pass that model name to `mem vector model install`.
 
-Install the CLI with `uv tool install ".[all-local]"` from the `memory-store` checkout so `mem` is available on PATH, or edit the hook to call `uv run mem ...` from this repository.
+## A Git hook cannot find `mem`
 
-## MCP Says `memory.yaml` Is Missing
+The generated pre-commit hook calls `mem validate --vault . --changed-only`.
 
-The MCP server is pointing at a folder that is not a memory vault. The `memory-store` tool repository does not have `memory.yaml`; only generated vaults do.
+Install the CLI into the command path:
 
-Check the configured vault path:
+```sh
+uv tool install ".[all-local]"
+uv tool update-shell
+```
+
+Run the hook command from the vault root to confirm its environment:
+
+```sh
+mem validate --vault . --changed-only
+```
+
+## MCP reports that `memory.yaml` is missing
+
+The configured MCP vault path does not contain a top-level `memory.yaml` file.
+
+Check the configured integration path:
 
 ```sh
 mem doctor --vault <vault> --agent codex --scope user
 ```
 
-If the path is wrong, rerun setup with the real vault path:
+Regenerate the integration with the vault path:
 
 ```sh
 mem setup agent codex --mode mcp --scope user --vault <vault>
 ```
 
-Remove stale MCP entries that point at parent folders, drive roots, or old vault locations.
+Use the generated memory vault path. Do not use the Memory Store source checkout as the vault path.
 
-## MCP Is Not Showing As Online
+## MCP does not appear online
 
-Generated MCP configs write a local log at:
+Generated MCP configurations write lifecycle and tool events to:
 
 ```text
 <vault>/.generated/mcp.log
 ```
 
-Check that file for `mcp.start`, `mcp.tool.start`, `mcp.tool.done`, `mcp.write`, and `mcp.error` events. If the file is missing, the agent probably did not start the MCP server or is using an older generated config. Rerun setup with the real vault path:
+Check the log for these event names:
+
+- `mcp.start`
+- `mcp.tool.start`
+- `mcp.tool.done`
+- `mcp.write`
+- `mcp.error`
+
+Run integration checks:
+
+```sh
+mem doctor --vault <vault> --agent codex --scope user
+```
+
+Regenerate the integration when doctor reports a configuration error:
 
 ```sh
 mem setup agent codex --mode mcp --scope user --vault <vault>
 ```
 
-## HTTP MCP Returns 401 Or 403
+Restart the MCP client after a configuration change.
 
-401 means the server has bearer auth enabled. Send `Authorization: Bearer <token>` with the value from `MEMORY_STORE_MCP_TOKEN`.
+See [MCP](mcp.md#verify-the-integration) for direct server checks and protocol diagnostics.
 
-403 usually means a browser request used a non-loopback `Origin`. Keep local HTTP clients on `127.0.0.1` or use stdio MCP instead.
+## HTTP MCP returns 401
+
+The server returns 401 when bearer authentication is configured and the authorization header does not match.
+
+Send this header with the exact value from the configured token environment variable:
+
+```text
+Authorization: Bearer <token>
+```
+
+The default token variable is `MEMORY_STORE_MCP_TOKEN`.
+
+## HTTP MCP returns 403
+
+The server returns 403 when a supplied `Origin` header is not an HTTP or HTTPS loopback origin.
+
+Omit `Origin` for a non-browser client. For a local browser client, use a loopback host such as `127.0.0.1`.
+
+The server checks `Origin` before bearer authentication.
+
+See [MCP](mcp.md#http-transport) for HTTP headers, body limits, and bind controls.
+
+## Relationship prompt generation reports a schema error
+
+The relationship audit prompt requires the optional `relationship_review` schema property.
+
+Follow [Enable review metadata in the vault schema](relationship-enrichment.md#enable-review-metadata-in-the-vault-schema).
+
+## An Obsidian view command refuses an overwrite
+
+`modified_generated_view` identifies a registered view-pack file with changed content.
+
+`modified_graph_canvas` identifies a Canvas target with different content.
+
+Inspect the reported file before you use `--force`.
+
+See [Generated-file overwrite control](obsidian.md#generated-file-overwrite-control) for view packs.
+
+See [Create a page-centered Canvas](graph-visualization.md#create-a-page-centered-canvas) for graph Canvas files.

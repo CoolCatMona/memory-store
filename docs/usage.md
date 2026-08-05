@@ -1,8 +1,10 @@
 # Usage
 
-Start with [Quickstart](quickstart.md) for first-time setup. This page is a command reference for day-to-day use.
+Start with [Quickstart](quickstart.md) for installation and initial setup. This page gives the commands for vault operation.
 
-## Install The CLI
+## Install the CLI
+
+Run these commands from the Memory Store checkout:
 
 ```sh
 uv tool install ".[all-local]"
@@ -10,61 +12,37 @@ uv tool update-shell
 mem --help
 ```
 
-Run `uv tool install` commands from the `memory-store` checkout. They update the tool, not a vault.
+The installation creates the `mem` command. It does not create or change a vault.
 
-## Run From A Checkout
+## Run from a checkout
 
 ```sh
 uv sync --group dev
 uv run mem --help
 ```
 
-## Create Vaults
+## Create a vault
 
 ```sh
 mem init --path ~/memory/main-memory --name "Main Memory"
 mem init --profile research --scope reading-notes --path ~/memory/reading-notes --name "Reading Notes"
 ```
 
-Use separate vaults when the boundary matters. The guided installer uses the flexible default layout. Manual `--profile` presets are mainly for scripted setup, and `--scope` can name any memory domain.
+`mem init` creates a Git repository in the vault unless `--no-git` disables that step.
 
-Each vault must be its own Git root, even if it is stored below another project repository. `mem init` creates the local repository by default, and `mem doctor --vault <vault>` detects a vault that only inherits a parent worktree.
-
-Open a vault folder directly in Obsidian or any Markdown editor when you want to edit notes by hand.
-
-### Existing Vaults And CLI Upgrades
-
-An existing vault is used directly. Follow the complete [existing-vault upgrade
-checklist](quickstart.md#upgrade-an-existing-vault) to reinstall the CLI,
-refresh agent integrations, and rebuild enabled generated layers. Do not
-scaffold the vault again. `mem init` refuses a non-empty destination so it
-cannot replace customized `memory.yaml`, indexes, registries, or notes.
-
-When reinstalling from a checkout that still has the same package version, force `uv` to rebuild the local package instead of reusing its cached wheel:
+`mem doctor` reports a failure when the vault is not its own Git worktree root.
 
 ```sh
-uv tool install ".[all-local]" --force --reinstall-package memory-store
+mem doctor --vault ~/memory/main-memory
 ```
 
-Open a new agent session after upgrading so stdio MCP clients launch the new server code.
+Open the vault directory in a Markdown editor for direct file inspection.
 
-The observability features described below live in the tool. They add no required configuration or frontmatter, and generated indexes remain disposable, so existing vaults need no migration.
+## Configure a vault
 
-## Configure A Vault
+The top-level `memory.yaml` file stores the vault scope and command configuration.
 
-Each vault has one configuration file at its top level: `memory.yaml`. Keep it with the vault because it defines the vault boundary and the behavior of generated layers.
-
-The main sections are:
-
-- `vault`: display name and scope identifier.
-- `access`: denied and excluded paths.
-- `memory`: evidence, review, confidence, and sensitivity defaults.
-- `retrieval`: search limits, vector settings, graph backend, and default graph layer.
-- `extraction`: optional relationship extraction provider, limits, and remote policy.
-- `writes`: patch and secret-safety rules.
-- `git`: repository and hook settings.
-
-For example, this keeps routine searches compact and makes graph commands focus on durable notes rather than an optional code graph:
+This example sets retrieval bounds and selects the built-in JSON graph backend:
 
 ```yaml
 retrieval:
@@ -76,7 +54,7 @@ retrieval:
     default_layer: memory
 ```
 
-Multi-agent coordination works without changing an existing vault. These optional settings control how long a process waits and whether apply may switch the shared worktree branch:
+These settings control lock wait time and branch creation during patch application:
 
 ```yaml
 writes:
@@ -85,44 +63,63 @@ writes:
     create_branch_on_apply: false
 ```
 
-Keep `create_branch_on_apply` false when more than one agent can use the vault. Raise or lower the timeout only when local vector or graph rebuild times justify it.
+The lock wait must be an integer from 1 through 3600.
 
-Run `mem doctor --vault <vault>` after editing configuration. See [Generated indexes](indexes.md#bound-retrieval) for the retrieval limits and [Generated indexes](indexes.md#typed-relationships-and-content-facts) for the graph fact format.
+The lock helper uses 300 seconds when the value is outside that range.
 
-## Integrate An Agent
+Patch application uses the current branch when `create_branch_on_apply` is false.
 
-Use the guided setup:
+Run `mem doctor` after a configuration change:
+
+```sh
+mem doctor --vault <vault>
+```
+
+See [Generated indexes](indexes.md#bound-retrieval) for retrieval settings. See [Troubleshooting](troubleshooting.md#an-operation-reports-vault_busy) for lock failures.
+
+## Configure an agent integration
+
+Run the guided installer:
 
 ```sh
 mem install
 ```
 
-Or preview generated files for one agent:
+Preview the files for one integration:
 
 ```sh
 mem setup agent codex --vault ~/memory/main-memory --mode mcp --scope user --dry-run --verbose
 ```
 
-Write user/global integration files:
+Write the user-level files and check the result:
 
 ```sh
 mem setup agent codex --vault ~/memory/main-memory --mode mcp --scope user --verbose
 mem doctor --vault ~/memory/main-memory --agent codex --scope user
 ```
 
-Use `claude`, `opencode`, `pi`, or `all` instead of `codex` for other supported agents.
+The agent selector accepts `codex`, `claude`, `opencode`, `pi`, or `all`.
 
-Use `--scope project` when you want config files written into the vault itself.
+Use `--scope project` to write integration files inside the vault.
 
-Generated MCP configs use the `standard` safe tool profile. They also set `MEMORY_LOCAL_ONLY=1`, which prevents SentenceTransformers from downloading a model during MCP search.
+Generated MCP configurations select the `standard` tool profile. This profile exposes read, graph, proposal, and patch-validation tools.
 
-## Validate
+The `standard` profile does not expose `memory_apply_patch`. See [MCP](mcp.md#tool-profiles) for the complete tool lists.
+
+Generated MCP configurations also set `MEMORY_LOCAL_ONLY=1`. SentenceTransformers then requires the configured model in the local cache.
+
+## Validate and inspect a vault
 
 ```sh
 mem validate --vault ~/memory/main-memory
+mem doctor --vault ~/memory/main-memory
 ```
 
-## Ingest A Source
+`mem validate` checks vault files and policy constraints.
+
+`mem doctor` checks the repository and each enabled generated layer. Agent options add integration checks.
+
+## Ingest source material
 
 ```sh
 mem ingest ./notes.md --vault ~/memory/main-memory --type manual_note --title "Notes" --candidate
@@ -130,25 +127,31 @@ mem ingest ./metrics.csv --vault ~/memory/main-memory --type csv --title "Metric
 mem ingest ./transcript.json --vault ~/memory/main-memory --type transcript --title "Planning transcript"
 ```
 
-CSV files are normalized into Markdown tables. JSON, SRT, VTT, and plain-text transcripts are normalized into readable transcript sections.
+CSV input becomes a Markdown table. JSON, SRT, VTT, and text transcripts become Markdown transcript sections.
 
-PDF ingestion is optional because it needs a PDF text extraction dependency:
+PDF ingestion requires the `ingest` dependency:
 
 ```sh
 uv tool install ".[ingest]" --force
 mem ingest ./paper.pdf --vault ~/memory/main-memory --type pdf --title "Paper"
 ```
 
-## Rebuild Indexes
+Ingestion writes normalized Markdown evidence below `raw/`. It records the input
+hash and extraction metadata but does not preserve the original input file. The
+`--candidate` option creates a review file below `inbox/candidates/`.
+
+## Rebuild the catalog
 
 ```sh
 mem index rebuild --vault ~/memory/main-memory
 mem index check --vault ~/memory/main-memory
 ```
 
-Graph and vector artifacts are documented in [Generated indexes](indexes.md). They are opt-in generated layers over the Markdown vault.
+`mem search` checks catalog freshness. It rebuilds a missing or stale catalog before it returns results.
 
-These commands are useful checks, but queries also test freshness. `mem search`, `mem vector search`, and graph queries rebuild their own missing or stale generated layer before returning results.
+Vector and graph query commands perform the equivalent check for their enabled layers.
+
+See [Generated indexes](indexes.md) for artifact paths, freshness checks, and backend configuration.
 
 ## Search
 
@@ -160,23 +163,34 @@ mem search "project decision" --vault ~/memory/main-memory --mode hybrid --expla
 mem search "deployment dependency" --vault ~/memory/main-memory --as-of 2026-07-01 --json
 ```
 
-Search modes are `auto`, `hybrid`, `exact`, `full-text`, `fulltext`, `fts`, `semantic`, and `vector`. Results include document snippets and best-effort `source_snippets` from cited source files when those sources are available. `memory.yaml` bounds the result count and returned snippet budget; see [Generated indexes](indexes.md#bound-retrieval) before raising those limits.
+The search modes are:
 
-Use durable wiki pages as top-level results for normal recall:
+- `exact`: use case-insensitive substring matches over title, path, identifier,
+  and alias fields.
+- `full-text`: combine exact candidates, document FTS, relationship FTS, and
+  date ranking.
+- `auto`: use full-text signals and add vector results when vector search is
+  enabled.
+- `hybrid`: use the same signals as `auto`.
+- `semantic`: use vector retrieval only.
+
+`fulltext`, `fts`, and `lexical` select `full-text`. `vector` selects `semantic`.
+
+The result count cannot exceed `retrieval.max_limit`. The configured character budgets also bound snippets and source excerpts.
+
+Use `--knowledge-only` to filter top-level results to the supported knowledge
+page types:
 
 ```sh
 mem search "project decision" --vault <vault> --knowledge-only --json
 ```
 
-This option removes raw sources and `log.md` from top-level results. Cited `source_snippets` remain available on wiki results.
+The filter uses record types, not file paths. Selected knowledge records can
+still contain excerpts from their cited raw sources.
 
-The option does not delete or deindex evidence. Omit it when you need direct raw-source results.
+Use `-v` to send operation progress to standard error. Repeat it to include the operation timeline in the result.
 
-Existing search behavior remains the default when the option is absent. MCP callers can set `knowledge_only: true`.
-
-When vector retrieval is enabled, `auto` and `hybrid` combine lexical and semantic rankings with reciprocal rank fusion. Raw FTS and cosine scores are not added together.
-
-Use `-v` to print live phases and elapsed time to stderr while keeping normal or `--json` output on stdout. Use `-vv` to include the collected timeline in the result. `--explain` adds catalog/vector freshness, rebuild reasons, candidate counts, the selected ranking strategy, and a content-free timeline:
+`--explain` adds retrieval stages, candidate counts, ranking strategy, and generated-layer freshness to the result.
 
 ```sh
 mem search "project decision" --vault <vault> -v
@@ -186,9 +200,11 @@ mem vector rebuild --vault <vault> -v
 mem graph rebuild --vault <vault> -v
 ```
 
-Progress events contain operation names, phases, counts, status, and timing. They do not contain search text, note contents, snippets, diffs, credentials, or entity names.
+See [Security](security.md#operational-logs) for information that operation logs can contain.
 
-## Optional Vector Search
+## Enable vector search
+
+Install the vector dependencies and the configured embedding model:
 
 ```sh
 uv tool install ".[vector]" --force
@@ -198,30 +214,24 @@ mem vector rebuild --vault ~/memory/main-memory
 mem vector search "related project context" --vault ~/memory/main-memory --json
 ```
 
-For a strictly cached local CLI run, set `MEMORY_LOCAL_ONLY=1` before rebuilding or searching. Generated MCP configs set it automatically.
+Set `MEMORY_LOCAL_ONLY=1` to prevent SentenceTransformers from downloading a missing model.
 
-## Optional Graph Queries
+With that setting, vector operations return an error when the configured model is absent from the local cache.
+
+See [Generated indexes](indexes.md#embedding-providers) for local and remote embedding configuration.
+
+## Enable graph queries
+
+Enable the built-in JSON backend:
 
 ```sh
 mem graph enable --vault ~/memory/main-memory
 mem graph rebuild --vault ~/memory/main-memory
 mem graph related wiki/projects/example.md --vault ~/memory/main-memory --layer memory --json
-mem graph lint --vault ~/memory/main-memory
-mem graph export --vault ~/memory/main-memory --format graphml
+mem graph lint --vault ~/memory/main-memory --json
 ```
 
-Limit an export to active durable knowledge relationships:
-
-```sh
-mem graph export --vault <vault> --format graphml \
-  --layer memory --projection knowledge --active-only
-```
-
-The old export default remains unchanged. Omitted selection options include all layers, all roles, and inactive assertions.
-
-See [Graph visualization](graph-visualization.md) for projection definitions and external graph tools.
-
-The built-in `json` backend needs no extra dependency. To use Kuzu as the active local query backend:
+Install the Kuzu dependency before you select the Kuzu backend:
 
 ```sh
 uv tool install ".[graph-db]" --force
@@ -230,11 +240,20 @@ mem graph rebuild --vault ~/memory/main-memory
 mem graph check --vault ~/memory/main-memory
 ```
 
-Both backends are disposable generated storage over the Markdown source of truth.
+Both backends store generated graph data. Markdown and YAML frontmatter remain the durable records.
 
-### Inspect And Update Relationship Facts
+Export active relationships between knowledge nodes:
 
-List existing assertions, including projected ids for older two-field entries:
+```sh
+mem graph export --vault <vault> --format graphml \
+  --layer memory --projection knowledge --active-only
+```
+
+See [Graph visualization](graph-visualization.md) for layers, projections, exports, and Canvas output.
+
+## Inspect and propose relationship changes
+
+List relationship assertions and read one assertion:
 
 ```sh
 mem graph relationships --vault ~/memory/main-memory --json
@@ -242,7 +261,7 @@ mem graph relationships --vault ~/memory/main-memory --missing-details --json
 mem graph relationship <relationship-id> --vault ~/memory/main-memory --json
 ```
 
-Enrich or change one assertion through the normal proposal workflow:
+Create an update proposal for one assertion:
 
 ```sh
 mem graph propose-relationship --vault ~/memory/main-memory \
@@ -254,9 +273,11 @@ mem graph propose-relationship --vault ~/memory/main-memory \
   --confidence high
 ```
 
-To preserve history when a fact changes, use `--operation supersede`, provide `--effective-date`, and describe the successor assertion. These commands only create validated patches. They do not edit the Markdown or generated graph until the patch is approved and applied.
+The command creates and validates a patch proposal. It does not apply the proposal.
 
-Audit page-level relationship coverage without changing the vault:
+Use `--operation supersede` with `--effective-date` when a new assertion replaces an existing assertion from a specified date.
+
+Audit review coverage without changing durable files:
 
 ```sh
 mem graph relationship-audit --vault <vault> --json
@@ -264,22 +285,13 @@ mem graph relationship-audit --vault <vault> \
   --page wiki/projects/example.md --max-pages 1 --prompt
 ```
 
-The prompt supports one-page, one-proposal reviews. It forbids automatic apply and does not require an edge.
+See [Relationship enrichment](relationship-enrichment.md) for review states, proposal controls, and conflict handling.
 
-An existing vault can need a schema-only proposal before review metadata is added:
+## Extract relationship candidates
 
-```sh
-mem graph relationship-audit --vault <vault> \
-  --propose-schema-upgrade --json
-```
+Extraction is disabled until configuration enables a provider.
 
-Review and explicitly apply that proposal before page backfill. Existing pages remain valid without review metadata.
-
-See [Relationship enrichment](relationship-enrichment.md) for the complete safe workflow.
-
-### Optional Relationship Extraction
-
-Extraction is disabled by default. For a local Ollama model:
+Configure a local Ollama provider:
 
 ```sh
 ollama pull qwen3:4b
@@ -290,11 +302,20 @@ mem graph extract-relationships --vault ~/memory/main-memory \
   --json
 ```
 
-The result separates resolved candidates, unresolved entities, conflicts, and duplicates. Every candidate must contain a quote found verbatim in the supplied raw evidence. To create one patch from a clean result, add `--propose`. Nothing is applied automatically.
+The result separates resolved candidates, unresolved entities, conflicts, and duplicates.
 
-Hosted extraction is a separate opt-in. Put credentials in `.env`, set `extraction.allow_remote: true` and an appropriate `remote_max_sensitivity` in `memory.yaml`, then set `MEMORY_STORE_ALLOW_REMOTE_EXTRACTION=true`. The default remote ceiling is `public`.
+Each candidate must include a quote that occurs in the supplied raw source. Add `--propose` to create one validated patch from resolved candidates.
 
-## Optional Obsidian Views
+Remote extraction requires these two permissions:
+
+- `extraction.allow_remote: true` in `memory.yaml`.
+- `MEMORY_STORE_ALLOW_REMOTE_EXTRACTION=true` in the process environment.
+
+`extraction.remote_max_sensitivity` limits the material that the provider can receive. Its generated default is `public`.
+
+See [Security](security.md#relationship-extraction-providers) for remote data transfer controls.
+
+## Create Obsidian views
 
 ```sh
 mem obsidian init --vault ~/memory/main-memory
@@ -302,53 +323,80 @@ mem obsidian doctor --vault ~/memory/main-memory
 mem obsidian open --vault ~/memory/main-memory
 ```
 
-Create a focused typed-relationship Canvas around one page:
+Create a page-centered Canvas:
 
 ```sh
 mem graph canvas wiki/projects/example.md --vault <vault> \
   --depth 2 --limit 50 --projection knowledge --open
 ```
 
-The Canvas includes active relationships by default. Add `--include-inactive` only when historical relationships are necessary.
+See [Obsidian view pack](obsidian.md) for generated files and overwrite controls.
 
-See [Obsidian views](obsidian.md).
+## Evaluate retrieval
 
-## Evaluate Retrieval
-
-Keep labeled queries in a JSON suite and run:
+Run a labeled evaluation suite:
 
 ```sh
 mem evaluate retrieval --vault ~/memory/main-memory --suite retrieval-suite.json --json
 ```
 
-Use this before and after changing embeddings, ranking, graph facts, or retrieval limits. See [Generated indexes](indexes.md#retrieval-evaluation) for the suite format and metrics.
+The result includes per-case and aggregate metrics. See [Generated indexes](indexes.md#retrieval-evaluation) for the suite schema.
 
-## Durable Write Workflow
+## Propose a durable note
 
-Use `mem propose-note` for a normal durable write:
+Use `mem propose-note` to create a schema-complete note proposal:
 
 ```sh
-mem propose-note --vault ~/memory/main-memory --title "Use phased rollout" --type decision --content "Adopt a phased rollout for the onboarding change." --evidence "The planning review approved a phased rollout." --owner "Platform team"
+mem propose-note --vault ~/memory/main-memory \
+  --title "Use phased rollout" \
+  --type decision \
+  --content "Adopt a phased rollout for the onboarding change." \
+  --evidence "The planning review approved a phased rollout." \
+  --owner "Platform team"
+```
+
+The command performs these operations:
+
+1. It creates the required frontmatter.
+2. It proposes a raw evidence page when `--evidence` supplies source text.
+3. It creates `changes.diff` and proposal metadata.
+4. It validates the proposal.
+
+The command returns a patch identifier. It does not change durable pages.
+
+Add a content-level relationship to the proposed page with `--relationship-json`:
+
+```sh
+mem propose-note --vault ~/memory/main-memory \
+  --title "Cache policy" \
+  --type decision \
+  --content "Use bounded local caching." \
+  --evidence "The planning review approved this dependency." \
+  --relationship-json '{"predicate":"DEPENDS_ON","target":"wiki/projects/agent-memory.md","statement":"The cache policy depends on the Agent Memory project budget.","confidence":"high"}'
+```
+
+The supplied evidence becomes a proposed raw source. The relationship cites that source unless its JSON names another vault-local raw source.
+
+Inspect and validate the proposal before application:
+
+```sh
+mem validate-patch <patch-id> --vault ~/memory/main-memory
 mem apply-patch <patch-id> --vault ~/memory/main-memory
 ```
 
-Add `-v` to watch preflight, validation, Git, audit, and retrieval-refresh phases. `--explain` or `-vv` includes the same timeline in the result.
+`mem apply-patch` accepts only a pending proposal. It checks target freshness, working-tree state, and proposal validation before file changes.
 
-The command generates required frontmatter, creates a proposed raw evidence page when `--evidence` is supplied, builds a unified diff, and validates the whole proposal immediately. It returns a patch id; `mem apply-patch` remains separate and must run only after explicit user approval. Apply validates again before changing durable files.
+After validation, it marks the proposal as applied.
 
-Several agents may create proposals at the same time. Approved applies are serialized, and apply registers new evidence in `registry/sources.yml` after the reviewed files pass validation. This avoids making every evidence proposal compete for the same registry diff.
+In a Git vault, it commits the patch files before it appends the apply-log entry. It then commits `log.md` separately.
 
-Existing vaults need no migration. Older proposals with an append-only `registry/sources.yml` section are recognized during validation and use the same mechanical registration path.
+Finally, it refreshes the catalog and each enabled graph or vector layer.
 
-Each new proposal records the state of its own target files. If another approved patch changes one of those targets first, apply returns `stale_patch_targets`; read the current page and regenerate the stale proposal. Independent target files do not conflict merely because the vault received another commit.
+If an optional layer refresh fails, the durable commit remains. The command reports the refresh failure in its result.
 
-For a content-level graph fact, add a detailed relationship object. The evidence supplied here is attached to the new relationship unless it already names another vault-local raw source:
+## Propose an exact diff
 
-```sh
-mem propose-note --vault ~/memory/main-memory --title "Cache policy" --type decision --content "Use bounded local caching." --evidence "The planning review approved this dependency." --relationship-json '{"predicate":"DEPENDS_ON","target":"wiki/projects/agent-memory.md","statement":"The cache policy depends on the Agent Memory project budget.","confidence":"high"}'
-```
-
-Use `mem propose` or MCP `memory_propose_patch` for advanced multi-file changes where the caller must control the exact diff:
+Use `mem propose` when the proposal requires an exact multi-file diff:
 
 ```sh
 mem propose --vault ~/memory/main-memory --summary "Restructure project memory" --diff-file changes.diff
@@ -356,61 +404,56 @@ mem validate-patch <patch-id> --vault ~/memory/main-memory
 mem apply-patch <patch-id> --vault ~/memory/main-memory
 ```
 
-Patch IDs point to directories under `inbox/proposed-patches/`. The human-readable summary is `patch.md`, and the applied content lives in `changes.diff`.
+`changes.diff` can contain a unified Git diff or a complete Codex `apply_patch` block.
 
-Each proposal has two independent states. Validation says whether its diff is safe to apply. Lifecycle says whether it is still actionable: `pending`, `applied`, `superseded`, or `rejected`. Successful `mem apply-patch` calls mark the proposal `applied` before committing it. Use the lifecycle commands when reconciling older proposal history:
+Each patch directory contains these review files:
+
+- `patch.md`: proposal summary.
+- `changes.diff`: proposed file changes.
+- `patch.yaml`: proposal metadata and lifecycle.
+- `validation.json`: latest validation result.
+
+Patch directories are below `inbox/proposed-patches/`.
+
+Use these commands to inspect and resolve proposal lifecycle:
 
 ```sh
 mem patch list --vault ~/memory/main-memory
-mem patch resolve <patch-id> --vault ~/memory/main-memory --lifecycle superseded --reason "Replaced by a later consolidated proposal." --superseded-by <replacement-patch-id>
+mem patch resolve <patch-id> --vault ~/memory/main-memory \
+  --lifecycle superseded \
+  --reason "Replaced by a consolidated proposal." \
+  --superseded-by <replacement-patch-id>
 ```
 
-`resolve` only changes proposal metadata. It is for reviewed historical reconciliation, not a substitute for applying a durable diff.
+`mem patch resolve` changes proposal metadata. It does not apply `changes.diff`.
 
-For the advanced path, `changes.diff` should be a real unified Git diff, not prose or a whole Markdown file. Memory Store also accepts valid Codex `apply_patch`-style blocks that start with `*** Begin Patch`; it normalizes them before validation and apply. A new durable page should use one of the files in `templates/` as its shape and include the required frontmatter fields: `id`, `type`, `scope`, `title`, `status`, `created`, `updated`, `last_verified`, `confidence`, `sensitivity`, and `sources`.
+## Apply controls and failures
 
-Source paths in frontmatter should point inside the vault, usually to a file under `raw/`. With `propose-note`, pass an existing path through `--source` or pass session evidence through `--evidence` so the tool proposes and cites a raw source automatically. Advanced exact-diff proposals must add and cite that source explicitly.
+Patch application uses the current branch unless configuration or `--branch` requests a review branch.
 
-`mem apply-patch` refreshes the catalog and every enabled vector and graph layer after a successful apply. If an optional refresh fails, the durable patch stays applied and the result reports a warning. A later search retries a missing or stale generated layer; explicit `check` and `rebuild` commands remain useful for diagnosis.
+Use `--branch` only in a dedicated Git worktree. A branch switch affects every process that uses the same worktree.
 
-Patch proposals should not edit `log.md`; `mem apply-patch` appends the audit entry automatically. Update `index.md` only when the change affects human navigation, such as adding a new important project, area, or hub page. Update `CHANGELOG.md` for vault structure, schema, policy, template, or tooling changes, not for ordinary memory writes.
+Patch application returns `stale_patch_targets` when a target changed after proposal creation. Regenerate the proposal from the current target files.
 
-Scaffolded vaults enforce LF for text, diff, and patch files through `.gitattributes`. Patch files are also normalized to UTF-8 with LF endings when they are proposed or validated. Generated Obsidian view-pack changes and `.generated/` output do not block apply. If a patch is valid but other durable tracked vault files are dirty, the default apply path stops so rollback remains clear. After reviewing the situation, you can apply only the validated patch with:
+Unrelated tracked changes stop application with `dirty_working_tree`. Review those changes before you use this option:
 
 ```sh
-mem apply-patch patch_... --vault ~/memory/main-memory --skip-dirty-check
+mem apply-patch <patch-id> --vault <vault> --skip-dirty-check
 ```
 
-Git can still reject the patch if the target files conflict.
+This option skips only the unrelated tracked-file check. It does not skip target freshness, proposal validation, or Git conflict checks.
 
-Apply stays on the current branch by default so one agent cannot switch the worktree underneath another. Use `--branch` only when the caller owns a dedicated Git worktree.
+Memory Store commits only the files that belong to the applied patch. It leaves separately staged files staged.
 
-When Memory Store makes a Git commit, it commits only the patch files it owns. Separately staged user changes remain staged.
+See [Troubleshooting](troubleshooting.md) for each failure code and its recovery steps.
 
-## When Agents Should Search Memory
+## File responsibilities
 
-Agents should do an early memory check when the request may depend on stored context. That includes:
+- Keep source evidence below `raw/`.
+- Keep durable pages below `wiki/`.
+- Do not include `log.md` in a proposal. Patch application updates it.
+- Update `index.md` only for human navigation changes.
+- Update `CHANGELOG.md` for vault structure, schema, policy, template, or tool changes.
+- Do not include `.generated/` files in a proposal.
 
-- user preferences, standing instructions, writing style, or workflow choices;
-- existing projects, repositories, architecture, design, or implementation history;
-- recurring bugs, known issues, or systems with prior troubleshooting notes;
-- planning, prioritization, roadmap, or decision work;
-- people, organizations, accounts, vendors, or named systems;
-- wording like "again", "as before", "same as last time", or other references to previous work.
-
-They can skip the early search for one-off mechanical tasks where memory cannot reasonably change the answer, such as formatting pasted text, explaining a general concept, or running an exact command the user supplied.
-
-## When Agents Should Propose Memory
-
-Agents should check for memory capture before finishing a task. They should propose memory when:
-
-- the user says to remember, save, store, capture, or update memory;
-- the user states a stable preference, workflow, constraint, or standing rule;
-- a durable decision, project fact, architecture note, owner, deadline, or rationale changes;
-- the user corrects existing memory or marks something stale, wrong, or superseded;
-- source material should be preserved so future answers can cite it;
-- a recurring issue, open question, or follow-up should survive the current session.
-
-They should not propose memory for one-off commands, transient debugging output, speculation without evidence, secrets, credentials, or information that belongs in another vault.
-
-Memory Store cannot make an LLM perfectly remember to write. It enforces the safe side of the workflow: agents can propose patches, generated MCP configs log `mcp.write` events, validators reject unsafe durable changes, and `mem apply-patch` remains an explicit review step.
+The scaffolded `.gitattributes` file normalizes designated text files in Git. Proposal creation and validation also normalize patch files to UTF-8 with LF line endings.

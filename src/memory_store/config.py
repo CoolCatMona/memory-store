@@ -339,7 +339,7 @@ def retrieval_settings(config: dict[str, Any]) -> dict[str, int]:
         config: Parsed vault configuration.
 
     Returns:
-        Integer retrieval settings with safe defaults.
+        Integer retrieval settings with bounded defaults.
 
     Raises:
         MemoryConfigError: If a configured setting is not an integer or is out

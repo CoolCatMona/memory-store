@@ -1,3 +1,3 @@
 # Preferences
 
-Explicit or repeated preferences with sources.
+Store explicit preference records and their supporting sources here.

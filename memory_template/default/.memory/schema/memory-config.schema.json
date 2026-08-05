@@ -1,15 +1,219 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "title": "Memory config schema",
+  "title": "Memory Store vault configuration",
+  "description": "Editor metadata for settings read by the current runtime. mem validate uses Python checks.",
   "type": "object",
   "required": [
     "schema_version",
     "vault",
-    "paths",
     "access",
     "memory",
     "retrieval",
+    "extraction",
     "writes",
     "git"
-  ]
+  ],
+  "properties": {
+    "schema_version": { "type": "integer", "const": 1 },
+    "vault": {
+      "type": "object",
+      "required": ["id", "name", "profile", "scope", "root_policy"],
+      "properties": {
+        "id": { "type": "string", "minLength": 1 },
+        "name": { "type": "string", "minLength": 1 },
+        "profile": { "type": "string", "minLength": 1 },
+        "scope": { "type": "string", "minLength": 1 },
+        "root_policy": { "type": "string", "minLength": 1 }
+      }
+    },
+    "access": {
+      "type": "object",
+      "required": ["denied_paths", "excluded_from_index"],
+      "properties": {
+        "denied_paths": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "uniqueItems": true
+        },
+        "excluded_from_index": {
+          "type": "array",
+          "items": { "type": "string", "minLength": 1 },
+          "uniqueItems": true
+        }
+      }
+    },
+    "memory": {
+      "type": "object",
+      "required": ["require_sources_for_facts", "default_sensitivity"],
+      "properties": {
+        "require_sources_for_facts": { "type": "boolean" },
+        "default_sensitivity": {
+          "type": "string",
+          "enum": ["public", "private", "internal", "confidential", "restricted"]
+        }
+      }
+    },
+    "retrieval": {
+      "type": "object",
+      "required": [
+        "default_limit",
+        "max_limit",
+        "candidate_multiplier",
+        "context_max_chars",
+        "snippet_chars",
+        "source_path_limit",
+        "source_snippet_limit",
+        "source_snippet_chars",
+        "fact_limit_per_result",
+        "fact_statement_chars",
+        "related_per_result",
+        "related_limit",
+        "enable_vector",
+        "vector",
+        "enable_graph",
+        "graph"
+      ],
+      "properties": {
+        "default_limit": { "type": "integer", "minimum": 1, "maximum": 50 },
+        "max_limit": { "type": "integer", "minimum": 1, "maximum": 100 },
+        "candidate_multiplier": { "type": "integer", "minimum": 1, "maximum": 10 },
+        "context_max_chars": { "type": "integer", "minimum": 500, "maximum": 100000 },
+        "snippet_chars": { "type": "integer", "minimum": 80, "maximum": 2000 },
+        "source_path_limit": { "type": "integer", "minimum": 0, "maximum": 25 },
+        "source_snippet_limit": { "type": "integer", "minimum": 0, "maximum": 10 },
+        "source_snippet_chars": { "type": "integer", "minimum": 80, "maximum": 2000 },
+        "fact_limit_per_result": { "type": "integer", "minimum": 0, "maximum": 10 },
+        "fact_statement_chars": { "type": "integer", "minimum": 80, "maximum": 2000 },
+        "related_per_result": { "type": "integer", "minimum": 0, "maximum": 10 },
+        "related_limit": { "type": "integer", "minimum": 0, "maximum": 100 },
+        "enable_vector": { "type": "boolean" },
+        "vector": {
+          "type": "object",
+          "properties": {
+            "backend": { "type": "string", "enum": ["sqlite", "sqlite-vec"] },
+            "embedder": {
+              "type": "string",
+              "enum": ["sentence-transformers", "local-hash", "ollama", "openai", "azure-openai", "openai-compatible"]
+            },
+            "model": { "type": "string" },
+            "dimensions": { "type": "integer", "minimum": 1 },
+            "chunk_chars": { "type": "integer", "minimum": 1 },
+            "allow_remote": { "type": "boolean" }
+          }
+        },
+        "enable_graph": { "type": "boolean" },
+        "graph": {
+          "type": "object",
+          "properties": {
+            "backend": { "type": "string", "enum": ["json", "kuzu"] },
+            "default_layer": { "type": "string", "enum": ["memory", "code", "all"] },
+            "code_sources": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": ["id", "path"],
+                "properties": {
+                  "id": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]*$"
+                  },
+                  "path": { "type": "string", "minLength": 1 },
+                  "include": {
+                    "oneOf": [
+                      { "type": "string", "minLength": 1 },
+                      {
+                        "type": "array",
+                        "items": { "type": "string", "minLength": 1 }
+                      }
+                    ]
+                  },
+                  "exclude": {
+                    "oneOf": [
+                      { "type": "string", "minLength": 1 },
+                      {
+                        "type": "array",
+                        "items": { "type": "string", "minLength": 1 }
+                      }
+                    ]
+                  },
+                  "languages": {
+                    "oneOf": [
+                      {
+                        "type": "string",
+                        "enum": ["c++", "cpp", "java", "javascript", "js", "py", "python"]
+                      },
+                      {
+                        "type": "array",
+                        "items": {
+                          "type": "string",
+                          "enum": ["c++", "cpp", "java", "javascript", "js", "py", "python"]
+                        }
+                      }
+                    ]
+                  },
+                  "max_file_bytes": { "type": "integer", "minimum": 1 }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "extraction": {
+      "type": "object",
+      "required": [
+        "enabled",
+        "provider",
+        "model",
+        "max_facts",
+        "max_source_chars",
+        "entity_limit",
+        "entity_catalog_chars",
+        "aliases_per_page",
+        "allow_remote",
+        "remote_max_sensitivity"
+      ],
+      "properties": {
+        "enabled": { "type": "boolean" },
+        "provider": {
+          "type": "string",
+          "enum": ["ollama", "openai", "azure-openai", "openai-compatible"]
+        },
+        "model": { "type": "string" },
+        "max_facts": { "type": "integer", "minimum": 1 },
+        "max_source_chars": { "type": "integer", "minimum": 1 },
+        "entity_limit": { "type": "integer", "minimum": 1 },
+        "entity_catalog_chars": { "type": "integer", "minimum": 1 },
+        "aliases_per_page": { "type": "integer", "minimum": 0 },
+        "allow_remote": { "type": "boolean" },
+        "remote_max_sensitivity": {
+          "type": "string",
+          "enum": ["public", "private", "internal", "confidential", "restricted"]
+        }
+      }
+    },
+    "writes": {
+      "type": "object",
+      "required": ["concurrency"],
+      "properties": {
+        "concurrency": {
+          "type": "object",
+          "required": ["lock_timeout_seconds", "create_branch_on_apply"],
+          "properties": {
+            "lock_timeout_seconds": { "type": "integer", "minimum": 1, "maximum": 3600 },
+            "create_branch_on_apply": { "type": "boolean" }
+          }
+        }
+      }
+    },
+    "git": {
+      "type": "object",
+      "required": ["initialize_repo", "install_hooks", "default_branch"],
+      "properties": {
+        "initialize_repo": { "type": "boolean" },
+        "install_hooks": { "type": "boolean" },
+        "default_branch": { "type": "string", "minLength": 1 }
+      }
+    }
+  }
 }

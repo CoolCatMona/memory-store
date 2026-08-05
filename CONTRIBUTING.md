@@ -1,8 +1,9 @@
 # Contributing
 
-Memory Store is the tool and template project. Generated vaults are user data repositories. Do not add private memory, work notes, or one-off vault content here.
+This repository contains the Memory Store command-line tool and the vault
+template. Keep generated vault data and user content in separate repositories.
 
-## Setup
+## Set up the checkout
 
 ```sh
 uv sync --group dev
@@ -10,56 +11,77 @@ uv run pytest
 uv run mem --help
 ```
 
-Use `uv run mem ...` while developing from the checkout. Use `uv tool install . --force` when you need to test the installed command from another directory.
+Use `uv run mem ...` while you develop in this checkout. Use
+`uv tool install . --force` when you must test the installed command from
+another directory.
 
-## Project Principles
+## Implementation constraints
 
-- Markdown files are the source of truth.
-- Generated indexes live under `.generated/` and must be rebuildable.
-- Meaningful trust boundaries belong in separate vaults.
-- Every vault is its own Git root and normalizes committed text and patches to LF.
-- Agents may retrieve, summarize, ingest sources, and create structured note proposals.
-- Durable writes should remain reviewable through Git.
-- Existing user config must be appended to or merged, not replaced.
+- Store durable vault state in Markdown and supported YAML frontmatter.
+- Keep SQLite, vector, graph, report, and Obsidian outputs rebuildable.
+- Scope each command and server process to one selected vault.
+- Keep each Git-enabled vault at its own Git worktree root.
+- Keep note application explicit and reviewable.
+- Preserve unrelated content when setup updates an existing client file.
+- Do not commit `.generated/`, `.env`, or user memory content.
 
-## Change Checklist
+Memory Store path checks are application controls. Use operating-system access
+controls when a vault requires isolation from another process or user.
 
-For most changes, update:
+## Change locations
 
-- Code under `src/memory_store/`.
-- Tests under `tests/`.
-- User-facing docs when behavior changes.
-- Scaffold templates under `src/memory_store/memory_template/default/` when generated vaults should change.
+Update only the components that implement the requested behavior:
 
-Python code should use type hints, module-level docstrings, and Google-style docstrings for public helpers, command handlers, and classes.
+- Command handlers and core behavior: `src/memory_store/`
+- Automated checks: `tests/`
+- User guidance: `README.md`, `DESIGN.md`, and `docs/`
+- Vault template: `memory_template/default/`
+- Packaged vault template: `src/memory_store/memory_template/default/`
 
-## Common Extension Points
+Keep both template trees identical. Do not change generated indexes or reports
+as durable project files.
 
-Agent integrations live in `src/memory_store/setup.py` and `src/memory_store/doctor.py`. Preserve existing config by using managed Markdown/TOML blocks or structural JSON merges.
+Public Python helpers, command handlers, and classes use type hints,
+module-level docstrings, and Google-style docstrings. Follow the existing
+module style. Do not reformat unrelated code.
 
-MCP tools live in `src/memory_store/mcp_server.py`. Keep the generated and default `standard` profile safe: normal writes use `memory_propose_note`, exact-diff work uses the advanced `memory_propose_patch`, and apply remains absent. The `full` profile may expose `memory_apply_patch` only with exact approval and immediate revalidation.
+## Component notes
 
-Vault profiles are presets, not safety boundaries. Keep custom scopes valid unless the design changes.
+Agent setup is implemented in `setup.py` and checked in `doctor.py`. Setup uses
+managed Markdown or TOML blocks and structural JSON updates. Tests must cover
+preservation of unrelated configuration.
 
-Validation rules live in `src/memory_store/validate.py`; path and secret helpers live in `src/memory_store/security.py`. Findings should have stable machine-readable codes and vault-relative paths.
+MCP tools are implemented in `mcp_server.py`. The standard profile omits patch
+application. The full profile can expose application with exact patch approval
+and immediate validation.
 
-Ingestion lives in `src/memory_store/ingestion.py`. Preserve source material under `raw/` and create candidates instead of durable wiki pages unless the user explicitly approves durable memory.
+Validation is implemented in `validate.py`. Path and known-secret checks are in
+`security.py`. Keep finding codes stable because commands return them in JSON.
 
-Index, graph, and vector work must stay scoped to one vault. Generated databases are never the source of truth. Preserve freshness repair, reciprocal-rank hybrid fusion, cache-only `MEMORY_LOCAL_ONLY` behavior, the built-in JSON graph, and optional Kuzu query-backend behavior when changing retrieval code.
+Ingestion is implemented in `ingestion.py`. It writes normalized evidence pages
+under `raw/` and can create candidate notes. It does not create durable wiki
+pages without a separate proposal workflow.
 
-## Before Opening A Change
+Index, graph, and vector code must resolve one vault root. Preserve stale-index
+repair, reciprocal-rank fusion, the JSON graph backend, and the optional Kuzu
+0.11 query backend when a change touches those paths.
 
-Run:
+## Verify a change
+
+Run the complete checks:
 
 ```sh
 uv run pytest
 uv run python -m compileall src tests scripts
 ```
 
-For setup-related changes, also smoke test:
+For setup changes, also run:
 
 ```sh
 uv run mem install --dry-run
 uv run mem install --dry-run --json
 uv run mem setup agent codex --vault <test-vault> --mode mcp --scope user --dry-run --verbose
 ```
+
+Review the final diff. Confirm that every changed line belongs to the requested
+change.

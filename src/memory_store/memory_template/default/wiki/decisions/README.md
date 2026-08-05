@@ -1,3 +1,3 @@
 # Decisions
 
-Durable decisions with rationale, consequences, owners, and sources.
+Store decision records with their rationale, status, owners, and sources here.

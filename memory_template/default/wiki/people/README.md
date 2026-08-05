@@ -1,3 +1,3 @@
 # People
 
-People context that is appropriate for this vault's policy.
+Store person records permitted by the vault policy in this folder.

@@ -27,6 +27,10 @@ not denied. Add `.env`, `.git`, nested vaults, and other private locations to
 `access.denied_paths` when the agent must not read them. Add the same locations
 to `access.excluded_from_index` when index operations must omit them.
 
+Index discovery rejects symbolic links, Windows junctions, and files that
+resolve outside the selected vault. An exclusion matches the exact configured
+path and its descendants.
+
 The path implementation is in
 [`security.py`](../src/memory_store/security.py) and
 [`retrieval.py`](../src/memory_store/retrieval.py). OWASP recommends server-side
@@ -94,13 +98,42 @@ also supported. A non-loopback endpoint requires either
 `retrieval.vector.allow_remote: true` or
 `MEMORY_STORE_ALLOW_REMOTE_EMBEDDINGS=true`.
 
-Remote embedding sends indexed page chunks to the configured endpoint. The
-vector path has no sensitivity ceiling and no pre-request secret scan. Review
-the indexed paths and provider terms before remote use. `MEMORY_LOCAL_ONLY`
-does not block a configured endpoint provider.
+Remote embedding sends semantic search queries and embedding inputs to the
+configured endpoint. Rebuild inputs include source passages, relationship
+text, and accepted propositions. Denied paths, index exclusions, and vault
+scope filter indexed source data. They do not inspect or redact search-query
+text. Review each query, the indexed corpus, and the provider terms before use.
+
+`MEMORY_LOCAL_ONLY` controls SentenceTransformers model loading. Endpoint
+providers use their configured endpoint policy.
 
 The provider and remote-endpoint checks are in
 [`vectors.py`](../src/memory_store/vectors.py).
+
+## Derived proposition providers
+
+Derived generation sends one bounded source passage to the selected provider. A remote request requires both:
+
+- `retrieval.vector.derived_memory.allow_remote: true`;
+- `MEMORY_STORE_ALLOW_REMOTE_DERIVED_MEMORY=true`.
+
+The rebuild applies `remote_max_sensitivity` before transmission. It scans the source passage and serialized user prompt for known secret patterns.
+
+The response parser accepts one bounded JSON object. Each proposition contains `text` and an `evidence_quote` that occurs verbatim in its source passage.
+
+The parser applies the known-secret scan to proposition text before storage.
+
+The system prompt identifies Markdown as untrusted source data. The user prompt carries the path, title, heading, and bounded source passage in JSON.
+
+The generated index stores proposition text, source passage text, quotes, coordinates, and embeddings. Apply vault-level filesystem controls to `.generated/indexes/derived-memory/`.
+
+Search reads a validated published generation. It returns the exact quote as evidence. Proposition text appears in explicit explain diagnostics.
+
+Remote proposition generation and remote embedding use separate permissions. A remote embedder receives accepted proposition text and semantic search queries under the embedding policy.
+
+Search compares each proposition with its cached, validated provider response. It also verifies the proposition identity and current source passage.
+
+The controls are in [`derived_memory.py`](../src/memory_store/derived_memory.py).
 
 ## Relationship extraction providers
 

@@ -326,19 +326,21 @@ A search returns ranked, bounded evidence from generated indexes.
 Both forms resolve paths against one vault root.
 They reject denied paths and cross-vault traversal.
 Denied-path prefix matching is case-sensitive.
+Index discovery rejects symbolic links, Windows junctions, and paths that resolve outside the selected vault.
 Policy enforcement is in [`retrieval.py`](src/memory_store/retrieval.py) and [`security.py`](src/memory_store/security.py).
 
 ### SQLite catalog
 
 The catalog is the default retrieval database.
-It uses SQLite schema version 3 and contains:
+It uses SQLite schema version 5 and contains:
 
 - documents and their frontmatter;
 - aliases;
 - resolved, unresolved, and ambiguous links;
 - source references;
 - relationship assertions;
-- FTS5 tables for documents and relationship facts.
+- exact source passages with heading paths, normalized body offsets, body-relative line ranges, and complete source-file hashes;
+- FTS5 tables for documents, source passages, and relationship facts.
 
 SQLite FTS5 supplies lexical search and BM25 ranking.
 The [SQLite FTS5 documentation](https://www.sqlite.org/fts5.html) defines its query and ranking behavior.
@@ -359,9 +361,9 @@ The hybrid path collects more candidates than the returned result limit.
 It combines available rankings through reciprocal rank fusion with constant 60.
 The fusion inputs can include:
 
-- exact identifier, title, path, or alias matches;
-- FTS5 document matches;
-- semantic vector matches;
+- one consolidated lexical list from identity, source-passage FTS, and document FTS matches;
+- semantic source-passage matches;
+- active derived-proposition matches;
 - relationship-fact and entity matches;
 - temporal relationship ranking.
 
@@ -375,9 +377,28 @@ Queries with current-time terms can also activate current relationship filtering
 
 ### Returned context
 
-Each result can include a bounded page snippet, source paths, source excerpts, relationship facts, and related pages.
-The response applies one total character budget after ranking.
+Each result can include exact source passages, source paths, source excerpts, relationship facts, and related pages.
+Each passage contains its heading path, normalized body offsets, body-relative line range, complete source-file hash, and retrieval signals.
+
+The compatible `snippet` field contains a bounded exact prefix of the first passage.
+Derived proposition text appears only in explicit explain diagnostics.
+Unique-evidence totals count the passage text once when the snippet repeats its prefix.
+
+The response applies character and estimated-token budgets after ranking.
+The token estimate covers evidence text and identifies its model-neutral counter.
 An exact page read remains available for full inspection.
+
+Relationship evidence includes each returned predicate, target, statement, and evidence value.
+
+The allocator first gives each ranked result one primary evidence item.
+It then adds passages, facts, and source excerpts across the results in ranked rounds.
+A relationship-only result uses its matched relationship fields as primary evidence.
+
+The primary pass compares the best passage and fact by lexical query relevance.
+A fact wins an equal relevance score.
+
+An oversized passage can return an exact query-centered span when its text contains a literal query term.
+Search omits an oversized semantic passage when the remaining budget cannot hold it and no literal query term occurs.
 
 The context limit controls transport size and evidence selection.
 It does not prove answer quality.
@@ -400,12 +421,20 @@ The default vector configuration uses:
 embedder: sentence-transformers
 model: BAAI/bge-small-en-v1.5
 dimensions: 384
-chunk size: 1200 characters
+target passage size: 256 estimated tokens
+hard passage limits: 384 estimated tokens and 1200 characters
+default response evidence budget: 1500 estimated tokens
 ```
 
-The index stores deterministic chunks from indexable Markdown and relationship statements.
-Its manifest records schema, configuration, source hashes, and chunk count.
+The shared chunker includes Markdown headings, paragraphs, lists, tables, and fenced code.
+It stores exact source text separately from title and heading context used for embedding.
+
+The index stores source passages and relationship statements from page frontmatter.
+Its manifest records schema version 3, chunker version, effective provider configuration, source hashes, and unit counts.
 The generated JSON chunk report omits the chunk text.
+
+The rebuild validates a staged SQLite database and moves the manifest last.
+Search uses that manifest as the source-vector publication and freshness marker.
 
 Sentence-transformer embeddings support semantic similarity retrieval.
 The method originates from [Sentence-BERT](https://arxiv.org/abs/1908.10084).
@@ -422,12 +451,43 @@ The vector layer supports these providers:
 
 A non-loopback embedding endpoint requires either `retrieval.vector.allow_remote` or the remote-embedding environment opt-in.
 Provider credentials remain outside `memory.yaml`.
+Denied paths, index exclusions, and vault scope apply before provider input is built.
+Remote embedding providers also receive semantic search queries.
+Source-path controls do not inspect or redact query text.
 The implementation is in [`vectors.py`](src/memory_store/vectors.py).
 
 Vector similarity is one retrieval signal.
 Metadata filtering remains an independent control.
 Vector databases can implement payload filtering directly, as shown by [Qdrant filtering](https://qdrant.tech/documentation/search/filtering/).
 Memory Store applies its own document metadata filters before it returns results.
+
+### Derived proposition index
+
+The optional derived layer generates concise propositions from exact source passages.
+Each accepted proposition includes a verbatim evidence quote.
+
+Proposition text supports semantic ranking.
+The returned evidence uses the quote and its Markdown coordinates.
+
+The layer supports `disabled`, `shadow`, and `active` modes.
+Shadow mode reports retrieval diagnostics without changing result rank.
+Active mode adds a separate proposition ranking to reciprocal rank fusion.
+
+An explicit rebuild command calls the configured provider.
+Search reads only a validated published generation.
+Generation failures leave the current generation pointer unchanged.
+
+Cache identity includes passage content and occurrence, prompt version, effective provider configuration, and generation limits.
+Unchanged inputs reuse validated propositions.
+Compatible proposition embeddings are reused when the proposition text and effective embedding configuration match.
+Deep checks and search compare each proposition with its cached provider response and recompute its identity.
+
+Remote generation requires configuration permission and `MEMORY_STORE_ALLOW_REMOTE_DERIVED_MEMORY`.
+It applies a sensitivity ceiling and secret-pattern scan before transmission.
+
+The research and complete integration contract are in [`docs/retrieval-architecture.md`](docs/retrieval-architecture.md).
+Chen et al. report improvements for proposition retrieval and question answering on their evaluated datasets and settings.
+See [Dense X Retrieval](https://aclanthology.org/2024.emnlp-main.845/).
 
 ### Graph index
 
@@ -495,7 +555,8 @@ Each generated index records the source evidence shown below for its freshness c
 | Index | Freshness evidence | Search behavior |
 | --- | --- | --- |
 | Catalog | Schema version and source snapshot. | Search rebuilds a missing or stale catalog. |
-| Vector | Vector schema, embedding configuration, and source hashes. | Semantic search rebuilds a missing or stale vector index. |
+| Source vector | Vector schema, chunker configuration, effective embedding configuration, source hashes, and passage round trips. | Semantic search rebuilds a missing or stale source index. |
+| Derived propositions | Derived schema, complete source snapshot, passage settings, prompt version, effective provider configuration, access policy, vault scope, and embedding configuration. | Search skips stale derived data and reports an explicit rebuild requirement. |
 | Graph | Graph schema, vault hashes, code-source hashes, and backend projection. | Graph loading rebuilds missing, invalid, or stale artifacts. |
 
 Rebuilds operate on the current durable files.
@@ -505,18 +566,22 @@ They do not repair an incorrect durable claim.
 ### Retrieval evaluation
 
 The evaluation runner accepts a validated JSON suite.
-Each case defines a query, expected paths, optional forbidden paths, mode, limit, filters, and optional date.
+Each case defines a query, expected paths, optional passage labels, forbidden labels, mode, limit, filters, date, and evidence-token budget.
 
-A case passes when all expected paths occur in the result set and no forbidden path occurs.
+A case passes when all configured path, passage, provenance, duplicate-passage, forbidden-evidence, and token-budget checks pass.
 The report includes:
 
 - recall at the configured result limit;
 - reciprocal rank of the first expected result;
+- passage recall and precision;
+- passage provenance and duplicate returned passage identity checks;
 - forbidden-path leakage counts;
-- returned context characters;
+- forbidden-passage leakage counts;
+- returned evidence characters and estimated tokens;
+- token-budget failures;
 - measured execution duration.
 
-The aggregate report contains mean recall, mean reciprocal rank, leakage totals, context totals, and timing totals.
+The schema version 2 report keeps path metrics and adds passage, duplicate-passage, provenance, evidence-size, and budget metrics.
 An optional report path stays below `.generated/reports`.
 These results describe only the supplied suite, vault state, configuration, and runtime.
 See [`evaluation.py`](src/memory_store/evaluation.py).
@@ -772,7 +837,7 @@ No single citation, model output, lock, or Git commit settles all of them.
 | Source access | Which files can be read or indexed? | Denied paths, index exclusions, and cross-vault path rejection. | Set policy before ingestion and review configuration changes. |
 | Claim support | Which evidence supports a durable statement? | Required sources, evidence paths, confidence, status, and review fields. | Judge source quality, interpretation, and conflicts. |
 | Durable write | Which proposed change becomes accepted? | Diff review, validation, staleness checks, write lock, and explicit apply. | Review the exact diff and authorize the correct proposal. |
-| Network disclosure | Which content can leave the machine? | Disabled optional features, endpoint guards, embedding opt-in, and extraction double opt-in with a sensitivity ceiling. | Configure trusted providers, credentials, TLS, retention, and contracts. |
+| Network disclosure | Which content can leave the machine? | Disabled optional features, endpoint guards, embedding opt-in, and separate extraction and proposition double opt-ins with sensitivity ceilings. | Configure trusted providers, credentials, TLS, retention, and contracts. |
 | Recovery | Which prior state can be restored? | Git commits and revert instructions. | Maintain an independent backup and protect Git history. |
 
 ### Generated artifact sensitivity
@@ -781,7 +846,8 @@ Generated status describes authority and rebuild behavior.
 It does not describe confidentiality.
 
 The catalog stores page body text and frontmatter.
-The vector database stores chunk text and embeddings.
+The vector database stores source-passage text, coordinates, and embeddings.
+Derived generations store proposition text, exact quotes, source passages, coordinates, and embeddings.
 The graph stores titles, paths, relationship statements, and other node or edge metadata.
 Evaluation reports can store returned paths and metrics.
 
@@ -812,9 +878,10 @@ Use a platform secret manager and filesystem access controls when the threat mod
 ### Local and remote execution
 
 The default data path uses local files and SQLite full-text search.
-Vector retrieval and model-assisted relationship extraction are disabled in the default configuration.
+Vector retrieval, derived propositions, and model-assisted relationship extraction are disabled in the default configuration.
 
-Optional vector and extraction providers can send bounded memory text to configured HTTP endpoints.
+Optional vector, proposition, and extraction providers can send bounded memory text to configured HTTP endpoints.
+Remote vector providers also receive semantic search queries.
 OpenAI and Azure OpenAI are supported providers.
 An OpenAI-compatible endpoint can be local or remote.
 Ollama is local by default but can point to another host after policy permits it.
@@ -966,9 +1033,11 @@ The following table maps architectural statements to the current implementation.
 | Source normalization and registry writes | [`ingestion.py`](src/memory_store/ingestion.py) | Text, CSV, transcript, and PDF ingestion tests. |
 | Proposal creation, staleness checks, apply, commits, and log append | [`patches.py`](src/memory_store/patches.py) | Patch workflow, dirty-tree, rollback, and scope tests. |
 | Cross-process lock domains and retryable timeout | [`locking.py`](src/memory_store/locking.py) | Concurrency and lock tests. |
-| SQLite catalog, FTS5, links, aliases, and relationship facts | [`indexer.py`](src/memory_store/indexer.py) | Index, link, and retrieval tests. |
-| Exact, lexical, semantic, temporal, and fused retrieval | [`retrieval.py`](src/memory_store/retrieval.py) | Retrieval, source-snippet, filter, and temporal tests. |
-| Embedding providers and generated vector index | [`vectors.py`](src/memory_store/vectors.py) | Local-hash, sqlite-vec, provider, and opt-in tests. |
+| Structure-aware source passages and token estimate | [`chunking.py`](src/memory_store/chunking.py) | Markdown boundary, provenance, and hard-limit tests. |
+| SQLite catalog, passage FTS5, links, aliases, and relationship facts | [`indexer.py`](src/memory_store/indexer.py) | Index, passage, link, and retrieval tests. |
+| Exact, passage, semantic, derived, temporal, and fused retrieval | [`retrieval.py`](src/memory_store/retrieval.py) | Passage, budget, source-snippet, filter, and temporal tests. |
+| Embedding providers and generated source-vector index | [`vectors.py`](src/memory_store/vectors.py) | Local-hash, provenance, sqlite-vec, provider, and opt-in tests. |
+| Derived proposition generation and retrieval | [`derived_memory.py`](src/memory_store/derived_memory.py) | Quote, cache, publication, mode, and provider-policy tests. |
 | Relationship schema and normalization | [`relationships.py`](src/memory_store/relationships.py) | Relationship proposal and graph tests. |
 | Relationship coverage audit and schema upgrade proposal | [`relationship_audit.py`](src/memory_store/relationship_audit.py), [`schema_upgrades.py`](src/memory_store/schema_upgrades.py) | Relationship audit tests. |
 | Candidate-only model extraction | [`extraction.py`](src/memory_store/extraction.py) | Extraction policy, resolution, and MCP contract tests. |
@@ -994,7 +1063,7 @@ The following statements define the verified operational scope:
 - Vault separation scopes application reads, indexes, proposals, and servers.
 - Operating-system controls provide process and user isolation.
 - SQLite FTS5 is the default retrieval engine.
-- Vector, graph, code-graph, and model extraction features require explicit enablement.
+- Vector, derived-proposition, graph, code-graph, and model extraction features require explicit enablement.
 - Remote providers can receive memory text after their policy gates permit the request.
 - Generated indexes can be rebuilt from durable vault files and configured code sources.
 - Retrieval quality depends on the vault, query set, configuration, and selected models.
@@ -1027,6 +1096,10 @@ The following statements define the verified operational scope:
 - [Sentence-BERT](https://arxiv.org/abs/1908.10084)
 - [Reciprocal Rank Fusion](https://doi.org/10.1145/1571941.1572114)
 - [BEIR](https://arxiv.org/abs/2104.08663)
+- [Dense X Retrieval](https://aclanthology.org/2024.emnlp-main.845/)
+- [Document Segmentation Matters for Retrieval-Augmented Generation](https://aclanthology.org/2025.findings-acl.422/)
+- [LumberChunker](https://aclanthology.org/2024.findings-emnlp.377/)
+- [Document Refinement with Sentence-Level Re-ranking and Reconstruction](https://aclanthology.org/2024.knowledgenlp-1.6/)
 - [Lost in the Middle](https://arxiv.org/abs/2307.03172)
 - [Local-first software](https://doi.org/10.1145/3359591.3359737)
 - [LLM Wiki](https://gist.github.com/karpathy/442a6bf555914893e9891c11519de94f)

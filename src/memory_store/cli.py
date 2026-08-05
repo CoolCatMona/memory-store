@@ -9,7 +9,17 @@ from collections.abc import Callable
 from pathlib import Path
 
 from .code_graph import list_code_sources, register_code_source, remove_code_source
+from .config import MAX_EVIDENCE_TOKENS
 from .doctor import run_doctor
+from .derived_memory import (
+    check_derived_memories,
+    configure_derived_memory,
+    derived_memory_stats,
+    disable_derived_memory,
+    rebuild_derived_memories,
+    set_derived_memory_mode,
+    wipe_derived_memories,
+)
 from .evaluation import evaluate_retrieval
 from .extraction import (
     configure_extraction,
@@ -110,6 +120,20 @@ def configure_output() -> None:
             stream.reconfigure(encoding="utf-8", errors="replace")
 
 
+def _evidence_token_limit(value: str) -> int:
+    """Parse one bounded evidence-token limit."""
+
+    try:
+        parsed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("must be an integer") from exc
+    if not 1 <= parsed <= MAX_EVIDENCE_TOKENS:
+        raise argparse.ArgumentTypeError(
+            f"must be between 1 and {MAX_EVIDENCE_TOKENS}"
+        )
+    return parsed
+
+
 def build_parser() -> argparse.ArgumentParser:
     """Build the top-level CLI parser.
 
@@ -198,6 +222,11 @@ def build_parser() -> argparse.ArgumentParser:
     search_cmd.add_argument("--vault", default=".")
     search_cmd.add_argument("--mode", default="auto", choices=SEARCH_MODE_CHOICES)
     search_cmd.add_argument("--limit", type=int)
+    search_cmd.add_argument(
+        "--max-evidence-tokens",
+        type=_evidence_token_limit,
+        help="Override the estimated evidence-token budget for this search.",
+    )
     search_cmd.add_argument("--as-of", help="Rank relationship facts as visible on this YYYY-MM-DD date.")
     search_cmd.add_argument(
         "--knowledge-only",
@@ -659,6 +688,54 @@ def build_parser() -> argparse.ArgumentParser:
     vector_wipe.add_argument("--vault", default=".")
     vector_wipe.add_argument("--json", action="store_true")
     vector_wipe.set_defaults(func=cmd_vector_wipe)
+    vector_derived = vector_sub.add_parser("derived", help="Derived proposition index operations.")
+    vector_derived_sub = vector_derived.add_subparsers(dest="vector_derived_command", required=True)
+    vector_derived_configure = vector_derived_sub.add_parser(
+        "configure",
+        help="Configure the proposition provider without calling it.",
+    )
+    vector_derived_configure.add_argument("--vault", default=".")
+    vector_derived_configure.add_argument("--mode", required=True, choices=["shadow", "active"])
+    vector_derived_configure.add_argument(
+        "--provider",
+        required=True,
+        choices=["ollama", "openai", "azure-openai", "openai-compatible"],
+    )
+    vector_derived_configure.add_argument("--model", required=True)
+    vector_derived_configure.add_argument("--max-memories-per-chunk", type=int, default=4)
+    vector_derived_configure.add_argument("--max-memory-chars", type=int, default=480)
+    vector_derived_configure.add_argument("--allow-remote", action="store_true")
+    vector_derived_configure.add_argument(
+        "--remote-max-sensitivity",
+        default="public",
+        choices=["public", "internal", "private", "confidential", "restricted"],
+    )
+    vector_derived_configure.add_argument("--base-url")
+    vector_derived_configure.add_argument("--endpoint")
+    vector_derived_configure.add_argument("--api-version")
+    vector_derived_configure.add_argument("--timeout", type=int, default=60)
+    vector_derived_configure.add_argument("--no-json-mode", action="store_false", dest="json_mode")
+    vector_derived_configure.add_argument("--json", action="store_true")
+    vector_derived_configure.set_defaults(func=cmd_vector_derived_configure)
+    vector_derived_mode = vector_derived_sub.add_parser(
+        "mode",
+        help="Change derived retrieval mode without changing provider settings.",
+    )
+    vector_derived_mode.add_argument("mode", choices=["shadow", "active"])
+    vector_derived_mode.add_argument("--vault", default=".")
+    vector_derived_mode.add_argument("--json", action="store_true")
+    vector_derived_mode.set_defaults(func=cmd_vector_derived_mode)
+    for command_name, command_help, command_func in [
+        ("disable", "Disable derived retrieval and keep generated files.", cmd_vector_derived_disable),
+        ("rebuild", "Generate and publish a derived proposition index.", cmd_vector_derived_rebuild),
+        ("check", "Check derived proposition freshness and provenance.", cmd_vector_derived_check),
+        ("stats", "Show derived proposition index statistics.", cmd_vector_derived_stats),
+        ("wipe", "Delete generated derived proposition indexes.", cmd_vector_derived_wipe),
+    ]:
+        command = vector_derived_sub.add_parser(command_name, help=command_help)
+        command.add_argument("--vault", default=".")
+        command.add_argument("--json", action="store_true")
+        command.set_defaults(func=command_func)
     vector_model = vector_sub.add_parser("model", help="Vector model operations.")
     vector_model_sub = vector_model.add_subparsers(dest="vector_model_command", required=True)
     vector_model_install = vector_model_sub.add_parser("install", help="Download or verify a local embedding model.")
@@ -852,6 +929,7 @@ def cmd_search(args: argparse.Namespace) -> dict:
         as_of=getattr(args, "as_of", None),
         explain=bool(args.explain or verbose >= 2),
         progress=terminal_progress_sink(verbose),
+        max_evidence_tokens=getattr(args, "max_evidence_tokens", None),
     )
 
 
@@ -1631,6 +1709,69 @@ def cmd_vector_wipe(args: argparse.Namespace) -> dict:
         Vector wipe result dictionary.
     """
     return wipe_vectors(args.vault)
+
+
+def cmd_vector_derived_configure(args: argparse.Namespace) -> dict:
+    """Configure optional derived proposition retrieval.
+
+    Args:
+        args: Parsed CLI arguments for ``mem vector derived configure``.
+
+    Returns:
+        Sanitized derived-memory configuration.
+    """
+
+    return configure_derived_memory(
+        args.vault,
+        mode=args.mode,
+        provider=args.provider,
+        model=args.model,
+        max_memories_per_chunk=args.max_memories_per_chunk,
+        max_memory_chars=args.max_memory_chars,
+        allow_remote=args.allow_remote,
+        remote_max_sensitivity=args.remote_max_sensitivity,
+        base_url=args.base_url,
+        endpoint=args.endpoint,
+        api_version=args.api_version,
+        timeout=args.timeout,
+        json_mode=args.json_mode,
+    )
+
+
+def cmd_vector_derived_mode(args: argparse.Namespace) -> dict:
+    """Change the derived retrieval mode and preserve provider settings."""
+
+    return set_derived_memory_mode(args.vault, args.mode)
+
+
+def cmd_vector_derived_disable(args: argparse.Namespace) -> dict:
+    """Disable derived proposition retrieval."""
+
+    return disable_derived_memory(args.vault)
+
+
+def cmd_vector_derived_rebuild(args: argparse.Namespace) -> dict:
+    """Build and publish derived propositions."""
+
+    return rebuild_derived_memories(args.vault)
+
+
+def cmd_vector_derived_check(args: argparse.Namespace) -> dict:
+    """Check the derived proposition index."""
+
+    return check_derived_memories(args.vault)
+
+
+def cmd_vector_derived_stats(args: argparse.Namespace) -> dict:
+    """Return derived proposition statistics."""
+
+    return derived_memory_stats(args.vault)
+
+
+def cmd_vector_derived_wipe(args: argparse.Namespace) -> dict:
+    """Delete generated derived proposition indexes."""
+
+    return wipe_derived_memories(args.vault)
 
 
 def cmd_vector_model_install(args: argparse.Namespace) -> dict:

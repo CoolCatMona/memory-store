@@ -75,6 +75,7 @@ Run checks only for features that the vault uses:
 
 ```sh
 mem vector doctor --vault <vault>
+mem vector derived check --vault <vault>
 mem graph check --vault <vault>
 mem obsidian doctor --vault <vault>
 ```
@@ -105,8 +106,8 @@ Read one vault-relative path with `mem read`:
 mem read wiki/projects/example.md --vault <vault> --json
 ```
 
-Search can refresh missing or stale generated search data. It does not confirm
-that all durable pages pass validation.
+Search can refresh missing or stale catalog and source-vector data. Run
+validation to check all durable pages.
 
 ## Propose a durable note
 
@@ -151,7 +152,7 @@ Remove `--dry-run` after you review the paths and command arguments. The setup
 command preserves unrelated parsed configuration values. It can reformat JSON
 or JSONC files. Review existing command arrays because list values are merged.
 
-## Maintain an installation
+## Update an existing vault
 
 Update the tool in its checkout. Then reinstall the command:
 
@@ -160,16 +161,40 @@ git pull --ff-only
 uv tool install ".[all-local]" --force --reinstall-package memory-store
 ```
 
-Regenerate each selected agent integration. Rebuild only the retrieval layers
-that the vault uses:
+Preview each selected agent integration with the same scope that the vault uses:
+
+```sh
+mem setup agent codex --mode mcp --scope user --vault <vault> --dry-run --verbose
+```
+
+Replace `codex` and `user` with the configured agent and scope. Run the reviewed command without `--dry-run`:
 
 ```sh
 mem setup agent codex --mode mcp --scope user --vault <vault> --verbose
+```
+
+Setup replaces the matching marker-delimited instruction block. It appends a managed block when the markers are absent. It preserves text outside that block.
+
+User-scoped setup refreshes the selected global instruction file. Project-scoped Claude setup refreshes managed blocks in the vault's `AGENTS.md` and `CLAUDE.md`.
+
+The scaffold documents and prompt are durable vault files. Review their template changes and merge the applicable content into the existing vault:
+
+- [`AGENTS.md`](../memory_template/default/AGENTS.md)
+- [`MEMORY_POLICY.md`](../memory_template/default/MEMORY_POLICY.md)
+- [`README.md`](../memory_template/default/README.md)
+- [query prompt](../memory_template/default/.memory/prompts/query-memory.md)
+- [configuration schema](../memory_template/default/.memory/schema/memory-config.schema.json)
+- [`memory.yaml`](../memory_template/default/memory.yaml)
+
+Treat policy, configuration, and instruction changes as reviewed durable changes. Then validate and rebuild the generated layers that the vault uses:
+
+```sh
 mem validate --vault <vault>
 mem index rebuild --vault <vault>
 ```
 
-Run `mem vector rebuild`, `mem graph rebuild`, or
-`mem obsidian rebuild-views` when those layers are configured. Obsidian views
-live under `views/`, `canvases/`, and `.memory/obsidian/`. Other generated
-retrieval data lives under `.generated/`.
+Run `mem vector rebuild`, `mem graph rebuild`, or `mem obsidian rebuild-views` when those layers are configured.
+
+When derived mode is `shadow` or `active`, run `mem vector derived rebuild --vault <vault>` after source, passage, provider, embedding, scope, or access-policy changes. Derived generation remains an explicit provider operation.
+
+Start a new agent session after the integration refresh. Obsidian views live under `views/`, `canvases/`, and `.memory/obsidian/`. Other generated retrieval data lives under `.generated/`.

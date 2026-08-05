@@ -34,15 +34,20 @@ Use this sequence:
 
 1. Search with `memory_search` or `mem search`.
 2. Set `knowledge_only: true` to filter top-level results to supported knowledge page types.
-3. Read the highest-ranked pages before you use their content.
-4. Inspect cited sources for an important factual claim.
-5. Use graph tools for explicit ownership, alias, source, dependency,
+3. Use returned exact passages or structured relationship evidence for a focused answer.
+4. Set `max_evidence_tokens` when the task needs a smaller evidence budget.
+5. Read a page when the task needs wider context or complete-page verification.
+6. Inspect cited sources for an important factual claim.
+7. Use graph tools for explicit ownership, alias, source, dependency,
    supersession, and relationship links.
-6. Search the `memory` graph layer before an attached `code` layer.
-7. Use `explain: true` when ranking or index freshness needs inspection.
-8. State when the stored record is missing, stale, conflicting, or uncertain.
+8. Search the `memory` graph layer before an attached `code` layer.
+9. Use `explain: true` when ranking or index freshness needs inspection.
+10. State when the stored record is missing, stale, conflicting, or uncertain.
 
-A source link supports inspection. It does not make the source or claim correct.
+A source link supports inspection. Assess source quality and claim correctness separately.
+
+Derived propositions supply an optional semantic rank signal. Use the returned
+exact quote and source passage as evidence.
 
 ## Durable-memory proposals
 
@@ -113,9 +118,11 @@ overwrite the newer target.
 Apply on the active branch in a shared worktree. Use branch application only in
 a dedicated Git worktree. Do not run `mem init` in an existing vault.
 
-After apply, Memory Store refreshes the catalog and each enabled vector or graph
-index. Search and graph queries can repair stale generated data. Run explicit
-checks when you diagnose an index.
+After apply, Memory Store refreshes the catalog and each enabled source-vector
+or graph index. The source change makes the derived generation stale. Run
+`mem vector derived rebuild --vault <vault>` when derived mode is `shadow` or
+`active` and the provider is approved. Search and graph queries can repair stale source indexes.
+Run explicit checks when you diagnose an index.
 
 ## Commands
 
@@ -123,6 +130,8 @@ checks when you diagnose an index.
 mem search "query" --vault <vault> --knowledge-only --json
 mem search "query" --vault <vault> --explain --json
 mem read <path> --vault <vault> --json
+mem vector derived check --vault <vault>
+mem vector derived rebuild --vault <vault>
 mem graph relationships --vault <vault> --json
 mem graph relationship-audit --vault <vault> --max-pages 1 --json
 mem graph propose-relationship --vault <vault> --help

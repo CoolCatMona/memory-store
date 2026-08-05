@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import inspect
 import json
 import os
+import re
 import tempfile
 import time
 from dataclasses import dataclass
@@ -13,15 +15,79 @@ from pathlib import Path, PurePosixPath, PureWindowsPath
 from typing import Any
 
 from . import retrieval
+from .chunking import estimate_tokens
+from .config import MAX_EVIDENCE_TOKENS
+from .markdown import read_markdown
 
 
 SUITE_KEYS = {"cases"}
-CASE_KEYS = {"query", "expected_paths", "forbidden_paths", "mode", "limit", "filters", "as_of"}
+CASE_KEYS = {
+    "query",
+    "expected_paths",
+    "forbidden_paths",
+    "expected_passages",
+    "forbidden_passages",
+    "max_evidence_tokens",
+    "mode",
+    "limit",
+    "filters",
+    "as_of",
+}
 FILTER_KEYS = {"type", "status", "sensitivity"}
+PASSAGE_EXPECTATION_KEYS = {"path", "text"}
+SHA256_RE = re.compile(r"^[0-9a-fA-F]{64}$")
 
 
 class RetrievalEvaluationError(ValueError):
     """Raised when an evaluation suite or report target is invalid."""
+
+
+@dataclass(frozen=True)
+class PassageExpectation:
+    """One exact evidence substring expected at one vault path.
+
+    The JSON form is ``{"path": "wiki/page.md", "text": "exact text"}``.
+    ``text`` must occur verbatim in returned evidence at the same path.
+    """
+
+    path: str
+    text: str
+
+    def as_dict(self) -> dict[str, str]:
+        """Return the stable JSON representation."""
+
+        return {"path": self.path, "text": self.text}
+
+
+@dataclass(frozen=True)
+class ReturnedPassage:
+    """One validated evidence passage from a search response."""
+
+    path: str
+    text: str
+    estimated_tokens: int
+    identity: tuple[Any, ...]
+    invalid_conditions: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ReturnedEvidence:
+    """One text item that can expose forbidden evidence."""
+
+    path: str
+    text: str
+    evidence_type: str
+
+
+@dataclass(frozen=True)
+class SearchMeasurements:
+    """Validated paths, evidence, and legacy context measurements."""
+
+    paths: tuple[str, ...]
+    context_chars: int
+    evidence_tokens: int
+    passages: tuple[ReturnedPassage, ...]
+    evidence: tuple[ReturnedEvidence, ...]
 
 
 @dataclass(frozen=True)
@@ -36,6 +102,9 @@ class EvaluationCase:
         limit: Optional result limit; ``None`` uses the vault default.
         filters: Validated metadata filters.
         as_of: Optional ISO date expressing temporal query intent.
+        expected_passages: Exact evidence substrings that should be returned.
+        forbidden_passages: Exact evidence substrings that must not be returned.
+        max_evidence_tokens: Optional evidence-token limit for the response.
     """
 
     query: str
@@ -45,6 +114,9 @@ class EvaluationCase:
     limit: int | None
     filters: dict[str, list[str]]
     as_of: str | None
+    expected_passages: tuple[PassageExpectation, ...]
+    forbidden_passages: tuple[PassageExpectation, ...]
+    max_evidence_tokens: int | None
 
 
 def evaluate_retrieval(
@@ -54,11 +126,13 @@ def evaluate_retrieval(
 ) -> dict[str, Any]:
     """Evaluate vault retrieval against a JSON test suite.
 
-    Every case is considered passing when all expected paths appear within the
-    returned results and no forbidden path leaks into those results. The whole
-    suite is validated before any search runs. When ``output_path`` is supplied,
-    a JSON report is written atomically below ``.generated/reports`` in the
-    evaluated vault. Relative output paths are resolved from that directory.
+    Every case requires all expected paths and passages. It rejects forbidden
+    paths, forbidden passage text, invalid provenance, duplicate passage
+    identities, and evidence above its optional token limit. Suites that contain
+    version 1 fields retain their path-based behavior. The whole suite is
+    validated before any search runs. When ``output_path`` is supplied, a JSON
+    report is written atomically below ``.generated/reports`` in the evaluated
+    vault. Relative output paths are resolved from that directory.
 
     Args:
         vault_path: Path to the memory vault under evaluation.
@@ -86,10 +160,19 @@ def evaluate_retrieval(
     total_context_chars = sum(int(case["returned_context_chars"]) for case in case_reports)
     leakage_cases = sum(1 for case in case_reports if case["forbidden_leakage"])
     leakage_count = sum(int(case["forbidden_leakage_count"]) for case in case_reports)
+    evidence_leakage_cases = sum(1 for case in case_reports if case["forbidden_evidence_leakage"])
+    evidence_leakage_count = sum(int(case["forbidden_evidence_leakage_count"]) for case in case_reports)
+    invalid_passage_cases = sum(1 for case in case_reports if case["invalid_passage_count"])
+    invalid_passage_count = sum(int(case["invalid_passage_count"]) for case in case_reports)
+    invalid_provenance_count = sum(int(case["invalid_provenance_condition_count"]) for case in case_reports)
+    duplicate_evidence_cases = sum(1 for case in case_reports if case["duplicate_evidence_count"])
+    duplicate_evidence_count = sum(int(case["duplicate_evidence_count"]) for case in case_reports)
+    total_evidence_tokens = sum(int(case["returned_evidence_tokens"]) for case in case_reports)
+    token_budget_exceeded_cases = sum(1 for case in case_reports if case["evidence_token_budget_exceeded"])
     passed = passed_cases == total_cases
 
     report: dict[str, Any] = {
-        "schema_version": 1,
+        "schema_version": 2,
         "status": "pass" if passed else "fail",
         "passed": passed,
         "suite": Path(suite_path).name,
@@ -101,8 +184,21 @@ def evaluate_retrieval(
         "metrics": {
             "mean_recall_at_k": _mean(case_reports, "recall_at_k"),
             "mean_reciprocal_rank": _mean(case_reports, "reciprocal_rank"),
+            "mean_passage_recall": _mean_optional(case_reports, "passage_recall"),
+            "mean_passage_precision": _mean_optional(case_reports, "passage_precision"),
             "forbidden_leakage_cases": leakage_cases,
             "forbidden_leakage_count": leakage_count,
+            "forbidden_evidence_leakage_cases": evidence_leakage_cases,
+            "forbidden_evidence_leakage_count": evidence_leakage_count,
+            "invalid_passage_cases": invalid_passage_cases,
+            "invalid_passage_count": invalid_passage_count,
+            "invalid_provenance_condition_count": invalid_provenance_count,
+            "duplicate_evidence_cases": duplicate_evidence_cases,
+            "duplicate_evidence_count": duplicate_evidence_count,
+            "mean_duplicate_evidence_rate": _mean(case_reports, "duplicate_evidence_rate"),
+            "total_returned_evidence_tokens": total_evidence_tokens,
+            "mean_returned_evidence_tokens": round(total_evidence_tokens / total_cases, 3),
+            "evidence_token_budget_exceeded_cases": token_budget_exceeded_cases,
             "total_returned_context_chars": total_context_chars,
             "mean_returned_context_chars": round(total_context_chars / total_cases, 3),
             "total_duration_ms": round(total_duration_ms, 3),
@@ -271,6 +367,33 @@ def _validate_case(value: Any, index: int) -> EvaluationCase:
         raise RetrievalEvaluationError(f"{location}.limit must be a positive integer or null.")
     filters = _validate_filters(value.get("filters", {}), f"{location}.filters")
     as_of = _validate_as_of(value.get("as_of"), f"{location}.as_of")
+    expected_passages = _validate_passage_expectations(
+        value.get("expected_passages", []),
+        f"{location}.expected_passages",
+    )
+    forbidden_passages = _validate_passage_expectations(
+        value.get("forbidden_passages", []),
+        f"{location}.forbidden_passages",
+    )
+    passage_overlap = sorted(
+        set(_passage_expectation_keys(expected_passages))
+        & set(_passage_expectation_keys(forbidden_passages))
+    )
+    if passage_overlap:
+        overlap_path, _ = passage_overlap[0]
+        raise RetrievalEvaluationError(
+            f"{location} cannot expect and forbid the same passage at path: {overlap_path}"
+        )
+    max_evidence_tokens = value.get("max_evidence_tokens")
+    if max_evidence_tokens is not None and (
+        isinstance(max_evidence_tokens, bool)
+        or not isinstance(max_evidence_tokens, int)
+        or not 1 <= max_evidence_tokens <= MAX_EVIDENCE_TOKENS
+    ):
+        raise RetrievalEvaluationError(
+            f"{location}.max_evidence_tokens must be an integer between 1 and "
+            f"{MAX_EVIDENCE_TOKENS} or null."
+        )
     return EvaluationCase(
         query=query.strip(),
         expected_paths=expected_paths,
@@ -279,6 +402,9 @@ def _validate_case(value: Any, index: int) -> EvaluationCase:
         limit=limit,
         filters=filters,
         as_of=as_of,
+        expected_passages=expected_passages,
+        forbidden_passages=forbidden_passages,
+        max_evidence_tokens=max_evidence_tokens,
     )
 
 
@@ -349,6 +475,54 @@ def _fold_paths(paths: tuple[str, ...]) -> tuple[str, ...]:
     """
 
     return tuple(path.casefold() for path in paths)
+
+
+def _validate_passage_expectations(value: Any, location: str) -> tuple[PassageExpectation, ...]:
+    """Validate exact passage substring labels.
+
+    Each array item has this JSON shape:
+    ``{"path": "wiki/page.md", "text": "exact evidence substring"}``.
+    Both fields are required. Extra fields and duplicate labels are invalid.
+
+    Args:
+        value: Decoded JSON array.
+        location: Human-readable field location.
+
+    Returns:
+        Validated passage labels in input order.
+
+    Raises:
+        RetrievalEvaluationError: If the array or an item is malformed.
+    """
+
+    if not isinstance(value, list):
+        raise RetrievalEvaluationError(f"{location} must be an array of passage objects.")
+    expectations: list[PassageExpectation] = []
+    for index, item in enumerate(value):
+        item_location = f"{location}[{index}]"
+        if not isinstance(item, dict):
+            raise RetrievalEvaluationError(f"{item_location} must be an object.")
+        _reject_unknown_keys(item, PASSAGE_EXPECTATION_KEYS, item_location)
+        if set(item) != PASSAGE_EXPECTATION_KEYS:
+            missing = sorted(PASSAGE_EXPECTATION_KEYS - set(item))
+            raise RetrievalEvaluationError(f"{item_location} is missing required keys: {', '.join(missing)}")
+        path = _validate_relative_path(item["path"], f"{item_location}.path")
+        text = item["text"]
+        if not isinstance(text, str) or not text.strip():
+            raise RetrievalEvaluationError(f"{item_location}.text must be a non-empty string.")
+        expectations.append(PassageExpectation(path=path, text=text))
+    keys = _passage_expectation_keys(tuple(expectations))
+    if len(keys) != len(set(keys)):
+        raise RetrievalEvaluationError(f"{location} must not contain duplicate passage labels.")
+    return tuple(expectations)
+
+
+def _passage_expectation_keys(
+    expectations: tuple[PassageExpectation, ...],
+) -> tuple[tuple[str, str], ...]:
+    """Return stable keys for passage label comparisons."""
+
+    return tuple((expectation.path.casefold(), expectation.text) for expectation in expectations)
 
 
 def _validate_filters(value: Any, location: str) -> dict[str, list[str]]:
@@ -431,7 +605,9 @@ def _evaluate_case(root: Path, case: EvaluationCase, index: int) -> dict[str, An
     started = time.perf_counter()
     payload = _run_search(root, case)
     duration_ms = round((time.perf_counter() - started) * 1000.0, 3)
-    returned_paths, context_chars = _validate_search_results(payload, index)
+    measurements = _validate_search_results(root, payload, index)
+    returned_paths = list(measurements.paths)
+    context_chars = measurements.context_chars
     if case.limit is not None and len(returned_paths) > case.limit:
         raise RetrievalEvaluationError(
             f"Search for suite.cases[{index - 1}] returned {len(returned_paths)} results with limit {case.limit}."
@@ -450,7 +626,71 @@ def _evaluate_case(root: Path, case: EvaluationCase, index: int) -> dict[str, An
     recall_at_k = len(matched_paths) / len(case.expected_paths)
     reciprocal_rank = 0.0 if first_relevant_rank is None else 1.0 / first_relevant_rank
     forbidden_leakage = bool(leaked_paths)
-    passed = recall_at_k == 1.0 and not forbidden_leakage
+
+    matched_expected_passages = [
+        expectation
+        for expectation in case.expected_passages
+        if any(
+            _passage_matches(expectation, passage) and not passage.invalid_conditions
+            for passage in measurements.passages
+        )
+    ]
+    missing_expected_passages = [
+        expectation
+        for expectation in case.expected_passages
+        if expectation not in matched_expected_passages
+    ]
+    leaked_forbidden_evidence = [
+        expectation
+        for expectation in case.forbidden_passages
+        if any(_evidence_matches(expectation, evidence) for evidence in measurements.evidence)
+    ]
+    valid_expected_returns = sum(
+        1
+        for passage in measurements.passages
+        if not passage.invalid_conditions
+        and any(_passage_matches(expectation, passage) for expectation in case.expected_passages)
+    )
+    passage_recall = (
+        None
+        if not case.expected_passages
+        else len(matched_expected_passages) / len(case.expected_passages)
+    )
+    passage_precision = (
+        None
+        if not case.expected_passages
+        else valid_expected_returns / len(measurements.passages)
+        if measurements.passages
+        else 0.0
+    )
+    invalid_conditions = [
+        condition
+        for passage in measurements.passages
+        for condition in passage.invalid_conditions
+    ]
+    invalid_passage_count = sum(1 for passage in measurements.passages if passage.invalid_conditions)
+    duplicate_evidence_count = _duplicate_evidence_count(measurements.passages)
+    duplicate_evidence_rate = (
+        duplicate_evidence_count / len(measurements.passages)
+        if measurements.passages
+        else 0.0
+    )
+    returned_evidence_tokens = measurements.evidence_tokens
+    evidence_token_budget_exceeded = (
+        case.max_evidence_tokens is not None
+        and returned_evidence_tokens > case.max_evidence_tokens
+    )
+    forbidden_evidence_leakage = bool(leaked_forbidden_evidence)
+    passage_requirements_met = passage_recall is None or passage_recall == 1.0
+    passed = (
+        recall_at_k == 1.0
+        and not forbidden_leakage
+        and passage_requirements_met
+        and not forbidden_evidence_leakage
+        and not invalid_conditions
+        and duplicate_evidence_count == 0
+        and not evidence_token_budget_exceeded
+    )
     return {
         "case": index,
         "query": case.query,
@@ -460,6 +700,9 @@ def _evaluate_case(root: Path, case: EvaluationCase, index: int) -> dict[str, An
         "as_of": case.as_of,
         "expected_paths": list(case.expected_paths),
         "forbidden_paths": list(case.forbidden_paths),
+        "expected_passages": [expectation.as_dict() for expectation in case.expected_passages],
+        "forbidden_passages": [expectation.as_dict() for expectation in case.forbidden_passages],
+        "max_evidence_tokens": case.max_evidence_tokens,
         "returned_paths": returned_paths,
         "matched_expected_paths": matched_paths,
         "missing_expected_paths": missing_paths,
@@ -468,6 +711,27 @@ def _evaluate_case(root: Path, case: EvaluationCase, index: int) -> dict[str, An
         "reciprocal_rank": round(reciprocal_rank, 6),
         "forbidden_leakage": forbidden_leakage,
         "forbidden_leakage_count": len(leaked_paths),
+        "returned_passage_count": len(measurements.passages),
+        "matched_expected_passages": [
+            expectation.as_dict() for expectation in matched_expected_passages
+        ],
+        "missing_expected_passages": [
+            expectation.as_dict() for expectation in missing_expected_passages
+        ],
+        "leaked_forbidden_evidence": [
+            expectation.as_dict() for expectation in leaked_forbidden_evidence
+        ],
+        "passage_recall": None if passage_recall is None else round(passage_recall, 6),
+        "passage_precision": None if passage_precision is None else round(passage_precision, 6),
+        "forbidden_evidence_leakage": forbidden_evidence_leakage,
+        "forbidden_evidence_leakage_count": len(leaked_forbidden_evidence),
+        "invalid_passage_count": invalid_passage_count,
+        "invalid_provenance_condition_count": len(invalid_conditions),
+        "invalid_provenance_conditions": invalid_conditions,
+        "duplicate_evidence_count": duplicate_evidence_count,
+        "duplicate_evidence_rate": round(duplicate_evidence_rate, 6),
+        "returned_evidence_tokens": returned_evidence_tokens,
+        "evidence_token_budget_exceeded": evidence_token_budget_exceeded,
         "returned_context_chars": context_chars,
         "duration_ms": duration_ms,
         "passed": passed,
@@ -496,6 +760,11 @@ def _run_search(root: Path, case: EvaluationCase) -> dict[str, Any]:
         "filters": filters or None,
         "explain": True,
     }
+    if case.max_evidence_tokens is not None and _accepts_keyword(
+        retrieval.search,
+        "max_evidence_tokens",
+    ):
+        kwargs["max_evidence_tokens"] = case.max_evidence_tokens
     if case.as_of is not None:
         if _accepts_keyword(retrieval.search, "as_of"):
             kwargs["as_of"] = case.as_of
@@ -526,15 +795,16 @@ def _accepts_keyword(function: Any, keyword: str) -> bool:
     return any(parameter.name == keyword or parameter.kind is inspect.Parameter.VAR_KEYWORD for parameter in parameters)
 
 
-def _validate_search_results(payload: dict[str, Any], case_index: int) -> tuple[list[str], int]:
-    """Validate search results and count their context-bearing text.
+def _validate_search_results(root: Path, payload: dict[str, Any], case_index: int) -> SearchMeasurements:
+    """Validate search results and measure their evidence.
 
     Args:
+        root: Resolved vault root used for source validation.
         payload: Search response object.
         case_index: One-based suite case number.
 
     Returns:
-        Returned paths and total snippet character count.
+        Returned paths, legacy context characters, and evidence passages.
 
     Raises:
         RetrievalEvaluationError: If result data violates the search contract.
@@ -545,6 +815,9 @@ def _validate_search_results(payload: dict[str, Any], case_index: int) -> tuple[
         raise RetrievalEvaluationError(f"Search for suite.cases[{case_index - 1}] returned a non-array results field.")
     paths: list[str] = []
     context_chars = 0
+    evidence_tokens = 0
+    passages: list[ReturnedPassage] = []
+    evidence: list[ReturnedEvidence] = []
     for result_index, result in enumerate(results):
         location = f"search results[{result_index}] for suite.cases[{case_index - 1}]"
         if not isinstance(result, dict):
@@ -554,7 +827,11 @@ def _validate_search_results(payload: dict[str, Any], case_index: int) -> tuple[
         snippet = result.get("snippet", "")
         if not isinstance(snippet, str):
             raise RetrievalEvaluationError(f"{location}.snippet must be a string when present.")
-        context_chars += len(snippet)
+        if snippet:
+            evidence.append(
+                ReturnedEvidence(path=path, text=snippet, evidence_type="result_snippet")
+            )
+        source_texts: list[str] = []
         source_snippets = result.get("source_snippets", [])
         if not isinstance(source_snippets, list):
             raise RetrievalEvaluationError(f"{location}.source_snippets must be an array when present.")
@@ -562,18 +839,295 @@ def _validate_search_results(payload: dict[str, Any], case_index: int) -> tuple[
             source_location = f"{location}.source_snippets[{source_index}]"
             if not isinstance(source, dict) or not isinstance(source.get("snippet", ""), str):
                 raise RetrievalEvaluationError(f"{source_location} must be an object with a string snippet.")
-            context_chars += len(source.get("snippet", ""))
+            source_path = _validate_relative_path(source.get("path"), f"{source_location}.path")
+            source_text = str(source.get("snippet", ""))
+            source_texts.append(source_text)
+            if source_text:
+                evidence.append(
+                    ReturnedEvidence(
+                        path=source_path,
+                        text=source_text,
+                        evidence_type="source_snippet",
+                    )
+                )
         matched_facts = result.get("matched_facts", [])
         if not isinstance(matched_facts, list):
             raise RetrievalEvaluationError(f"{location}.matched_facts must be an array when present.")
         for fact_index, fact in enumerate(matched_facts):
             fact_location = f"{location}.matched_facts[{fact_index}]"
-            if not isinstance(fact, dict) or not isinstance(fact.get("statement", ""), str):
-                raise RetrievalEvaluationError(f"{fact_location} must be an object with a string statement.")
-            context_chars += len(fact.get("statement", ""))
+            if not isinstance(fact, dict):
+                raise RetrievalEvaluationError(f"{fact_location} must be an object.")
+            for field in ("predicate", "target", "statement", "evidence"):
+                value = fact.get(field)
+                if value is not None and not isinstance(value, str):
+                    raise RetrievalEvaluationError(
+                        f"{fact_location}.{field} must be a string or null when present."
+                    )
+            fact_text = retrieval.fact_evidence_text(fact)
+            source_texts.append(fact_text)
+            if fact_text:
+                evidence.append(
+                    ReturnedEvidence(
+                        path=path,
+                        text=fact_text,
+                        evidence_type="relationship_fact",
+                    )
+                )
+        result_passages = result.get("passages", [])
+        if not isinstance(result_passages, list):
+            raise RetrievalEvaluationError(f"{location}.passages must be an array when present.")
+        validated_result_passages: list[ReturnedPassage] = []
+        for passage_index, passage in enumerate(result_passages):
+            passage_location = f"{location}.passages[{passage_index}]"
+            validated = _validate_returned_passage(
+                root,
+                passage,
+                result_path=path,
+                location=passage_location,
+            )
+            validated_result_passages.append(validated)
+            passages.append(validated)
+            evidence.append(
+                ReturnedEvidence(
+                    path=validated.path,
+                    text=validated.text,
+                    evidence_type="passage",
+                )
+            )
+        main_texts = [passage.text for passage in validated_result_passages] or [snippet]
+        evidence_texts = [*main_texts, *source_texts]
+        context_chars += sum(len(text) for text in evidence_texts)
+        evidence_tokens += sum(_estimate_evidence_tokens(text) for text in evidence_texts if text)
     if len({path.casefold() for path in paths}) != len(paths):
         raise RetrievalEvaluationError(f"Search for suite.cases[{case_index - 1}] returned duplicate paths.")
-    return paths, context_chars
+    return SearchMeasurements(
+        paths=tuple(paths),
+        context_chars=context_chars,
+        evidence_tokens=evidence_tokens,
+        passages=tuple(passages),
+        evidence=tuple(evidence),
+    )
+
+
+def _validate_returned_passage(
+    root: Path,
+    value: Any,
+    *,
+    result_path: str,
+    location: str,
+) -> ReturnedPassage:
+    """Validate one additive search passage.
+
+    ``path`` and ``text`` are required. Source hash, character coordinates,
+    line coordinates, and estimated tokens are required for valid provenance.
+    Missing or malformed provenance produces measured validation conditions.
+
+    Args:
+        root: Resolved vault root used for source validation.
+        value: Decoded passage value.
+        result_path: Path of the result that contains the passage.
+        location: Human-readable payload location.
+
+    Returns:
+        Passage evidence with its token count and validation conditions.
+
+    Raises:
+        RetrievalEvaluationError: If the passage lacks usable path or text.
+    """
+
+    if not isinstance(value, dict):
+        raise RetrievalEvaluationError(f"{location} must be an object.")
+    path = _validate_relative_path(value.get("path"), f"{location}.path")
+    text = value.get("text")
+    if not isinstance(text, str) or not text.strip():
+        raise RetrievalEvaluationError(f"{location}.text must be a non-empty string.")
+
+    conditions: list[str] = []
+    if path.casefold() != result_path.casefold():
+        conditions.append(f"{location}.path does not match its result path.")
+
+    chunk_id = value.get("chunk_id")
+    if "chunk_id" in value and (not isinstance(chunk_id, str) or not chunk_id.strip()):
+        conditions.append(f"{location}.chunk_id must be a non-empty string when present.")
+
+    heading_path = value.get("heading_path")
+    if "heading_path" in value and (
+        not isinstance(heading_path, list)
+        or any(not isinstance(heading, str) or not heading.strip() for heading in heading_path)
+    ):
+        conditions.append(f"{location}.heading_path must be an array of non-empty strings when present.")
+
+    source_hash = value.get("source_hash")
+    if "source_hash" not in value:
+        conditions.append(f"{location}.source_hash is required.")
+    elif (
+        not isinstance(source_hash, str) or SHA256_RE.fullmatch(source_hash) is None
+    ):
+        conditions.append(f"{location}.source_hash must contain 64 hexadecimal characters when present.")
+
+    line_coordinates = _validate_coordinate_pair(
+        value,
+        start_name="start_line",
+        end_name="end_line",
+        minimum=1,
+        allow_equal=True,
+        location=location,
+        conditions=conditions,
+        required=True,
+    )
+    char_coordinates = _validate_coordinate_pair(
+        value,
+        start_name="start_char",
+        end_name="end_char",
+        minimum=0,
+        allow_equal=False,
+        location=location,
+        conditions=conditions,
+        required=True,
+    )
+    if char_coordinates is not None:
+        start_char, end_char = char_coordinates
+        if end_char - start_char != len(text):
+            conditions.append(
+                f"{location}.start_char and end_char do not span the passage text length."
+            )
+
+    source_path = (root / Path(path)).resolve()
+    try:
+        source_path.relative_to(root)
+    except ValueError:
+        source_path_valid = False
+    else:
+        source_path_valid = source_path.is_file()
+    if not source_path_valid:
+        conditions.append(f"{location}.path does not identify a current vault source file.")
+    else:
+        actual_hash = hashlib.sha256(source_path.read_bytes()).hexdigest()
+        if isinstance(source_hash, str) and SHA256_RE.fullmatch(source_hash) and source_hash.lower() != actual_hash:
+            conditions.append(f"{location}.source_hash does not match the current source file.")
+        try:
+            _, source_body = read_markdown(source_path)
+        except (OSError, UnicodeError, ValueError):
+            conditions.append(f"{location}.path cannot be read as a Markdown source file.")
+        else:
+            if char_coordinates is not None:
+                start_char, end_char = char_coordinates
+                if end_char > len(source_body) or source_body[start_char:end_char] != text:
+                    conditions.append(f"{location}.text does not match its current source coordinates.")
+            if char_coordinates is not None and line_coordinates is not None:
+                start_char, _ = char_coordinates
+                expected_start_line = source_body.count("\n", 0, start_char) + 1
+                expected_end_line = expected_start_line + text[:-1].count("\n")
+                if line_coordinates != (expected_start_line, expected_end_line):
+                    conditions.append(f"{location}.line coordinates do not match its current source text.")
+
+    retrieval_value = value.get("retrieval")
+    if "retrieval" in value and not isinstance(retrieval_value, dict):
+        conditions.append(f"{location}.retrieval must be an object when present.")
+
+    derived_memory_id = value.get("derived_memory_id")
+    if "derived_memory_id" in value and (
+        not isinstance(derived_memory_id, str) or not derived_memory_id.strip()
+    ):
+        conditions.append(f"{location}.derived_memory_id must be a non-empty string when present.")
+
+    estimated_tokens_value = value.get("estimated_tokens")
+    estimated_tokens = _estimate_evidence_tokens(text)
+    if "estimated_tokens" not in value:
+        conditions.append(f"{location}.estimated_tokens is required.")
+    elif (
+        isinstance(estimated_tokens_value, bool)
+        or not isinstance(estimated_tokens_value, int)
+        or estimated_tokens_value < 1
+    ):
+        conditions.append(f"{location}.estimated_tokens must be a positive integer when present.")
+    elif isinstance(estimated_tokens_value, int) and estimated_tokens_value != estimated_tokens:
+        conditions.append(f"{location}.estimated_tokens does not match the measured evidence text.")
+
+    if char_coordinates is not None:
+        identity: tuple[Any, ...] = (
+            "span",
+            path.casefold(),
+            char_coordinates[0],
+            char_coordinates[1],
+        )
+    elif isinstance(chunk_id, str) and chunk_id.strip():
+        identity = ("chunk", path.casefold(), chunk_id)
+    else:
+        identity = ("text", path.casefold(), text)
+    return ReturnedPassage(
+        path=path,
+        text=text,
+        estimated_tokens=estimated_tokens,
+        identity=identity,
+        invalid_conditions=tuple(conditions),
+    )
+
+
+def _validate_coordinate_pair(
+    value: dict[str, Any],
+    *,
+    start_name: str,
+    end_name: str,
+    minimum: int,
+    allow_equal: bool,
+    location: str,
+    conditions: list[str],
+    required: bool,
+) -> tuple[int, int] | None:
+    """Validate one coordinate pair and its ordering rule."""
+
+    start_present = start_name in value
+    end_present = end_name in value
+    if not start_present and not end_present:
+        if required:
+            conditions.append(f"{location}.{start_name} and {end_name} are required.")
+        return None
+    if start_present != end_present:
+        conditions.append(f"{location}.{start_name} and {end_name} must occur together.")
+        return None
+    start = value[start_name]
+    end = value[end_name]
+    if (
+        isinstance(start, bool)
+        or not isinstance(start, int)
+        or isinstance(end, bool)
+        or not isinstance(end, int)
+    ):
+        conditions.append(f"{location}.{start_name} and {end_name} must be integers.")
+        return None
+    invalid_order = end < start if allow_equal else end <= start
+    if start < minimum or invalid_order:
+        conditions.append(
+            f"{location}.{start_name} and {end_name} must form a valid increasing range."
+        )
+        return None
+    return start, end
+
+
+def _estimate_evidence_tokens(text: str) -> int:
+    """Estimate evidence tokens with the retrieval-layer counter."""
+
+    return estimate_tokens(text)
+
+
+def _passage_matches(expectation: PassageExpectation, passage: ReturnedPassage) -> bool:
+    """Match one exact substring label to returned evidence."""
+
+    return expectation.path.casefold() == passage.path.casefold() and expectation.text in passage.text
+
+
+def _evidence_matches(expectation: PassageExpectation, evidence: ReturnedEvidence) -> bool:
+    """Match one forbidden substring label to any returned evidence text."""
+
+    return expectation.path.casefold() == evidence.path.casefold() and expectation.text in evidence.text
+
+
+def _duplicate_evidence_count(passages: tuple[ReturnedPassage, ...]) -> int:
+    """Count evidence entries that repeat an earlier source identity."""
+
+    identities = [passage.identity for passage in passages]
+    return len(identities) - len(set(identities))
 
 
 def _mean(cases: list[dict[str, Any]], field: str) -> float:
@@ -588,6 +1142,19 @@ def _mean(cases: list[dict[str, Any]], field: str) -> float:
     """
 
     return round(sum(float(case[field]) for case in cases) / len(cases), 6)
+
+
+def _mean_optional(cases: list[dict[str, Any]], field: str) -> float | None:
+    """Calculate a mean for cases that contain a numeric measurement.
+
+    Passage recall and precision are undefined when a case has no expected
+    passage labels. The report uses ``null`` when no case supplies labels.
+    """
+
+    values = [float(case[field]) for case in cases if case[field] is not None]
+    if not values:
+        return None
+    return round(sum(values) / len(values), 6)
 
 
 def _report_target(root: Path, output_path: str | Path | None) -> Path | None:

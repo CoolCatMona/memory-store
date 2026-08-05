@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -272,7 +273,17 @@ def test_search_and_evaluation_commands_forward_temporal_and_suite_arguments(
     monkeypatch.setattr(cli, "evaluate_retrieval", fake_evaluate)
     parser = cli.build_parser()
     search_args = parser.parse_args(
-        ["search", "current dependency", "--vault", str(tmp_path), "--as-of", "2026-07-01", "--json"]
+        [
+            "search",
+            "current dependency",
+            "--vault",
+            str(tmp_path),
+            "--as-of",
+            "2026-07-01",
+            "--max-evidence-tokens",
+            "321",
+            "--json",
+        ]
     )
     evaluation_args = parser.parse_args(
         [
@@ -293,7 +304,92 @@ def test_search_and_evaluation_commands_forward_temporal_and_suite_arguments(
 
     assert calls["search"]["as_of"] == "2026-07-01"
     assert calls["search"]["mode"] == "auto"
+    assert calls["search"]["max_evidence_tokens"] == 321
     assert calls["evaluate"] == (str(tmp_path), str(tmp_path / "suite.json"), "nightly/report.json")
+
+
+def test_cli_parses_and_dispatches_derived_vector_commands(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Parse and dispatch all derived proposition commands."""
+
+    calls: dict[str, Any] = {}
+
+    def fake_configure(vault_path: str | Path, **kwargs: Any) -> dict[str, Any]:
+        calls["configure"] = {"vault_path": vault_path, **kwargs}
+        return {"status": "ok"}
+
+    def fake_mode(vault_path: str | Path, mode: str) -> dict[str, Any]:
+        calls["mode"] = (vault_path, mode)
+        return {"status": "ok"}
+
+    def operation(name: str) -> Callable[[str | Path], dict[str, Any]]:
+        def fake_operation(vault_path: str | Path) -> dict[str, Any]:
+            calls[name] = vault_path
+            return {"status": "ok"}
+
+        return fake_operation
+
+    monkeypatch.setattr(cli, "configure_derived_memory", fake_configure)
+    monkeypatch.setattr(cli, "set_derived_memory_mode", fake_mode)
+    monkeypatch.setattr(cli, "disable_derived_memory", operation("disable"))
+    monkeypatch.setattr(cli, "rebuild_derived_memories", operation("rebuild"))
+    monkeypatch.setattr(cli, "check_derived_memories", operation("check"))
+    monkeypatch.setattr(cli, "derived_memory_stats", operation("stats"))
+    monkeypatch.setattr(cli, "wipe_derived_memories", operation("wipe"))
+    parser = cli.build_parser()
+    configure_args = parser.parse_args(
+        [
+            "vector",
+            "derived",
+            "configure",
+            "--vault",
+            str(tmp_path),
+            "--mode",
+            "shadow",
+            "--provider",
+            "ollama",
+            "--model",
+            "local-model",
+            "--timeout",
+            "45",
+            "--no-json-mode",
+        ]
+    )
+
+    configure_args.func(configure_args)
+    mode_args = parser.parse_args(
+        ["vector", "derived", "mode", "active", "--vault", str(tmp_path)]
+    )
+    mode_args.func(mode_args)
+    for command in ("disable", "rebuild", "check", "stats", "wipe"):
+        args = parser.parse_args(
+            ["vector", "derived", command, "--vault", str(tmp_path)]
+        )
+        args.func(args)
+
+    assert calls["configure"]["vault_path"] == str(tmp_path)
+    assert calls["configure"]["mode"] == "shadow"
+    assert calls["configure"]["provider"] == "ollama"
+    assert calls["configure"]["model"] == "local-model"
+    assert calls["configure"]["timeout"] == 45
+    assert isinstance(calls["configure"]["timeout"], int)
+    assert calls["configure"]["json_mode"] is False
+    assert calls["mode"] == (str(tmp_path), "active")
+    operation_names = ("disable", "rebuild", "check", "stats", "wipe")
+    assert {name: calls[name] for name in operation_names} == {
+        name: str(tmp_path) for name in operation_names
+    }
+
+
+def test_cli_rejects_excessive_search_evidence_budget() -> None:
+    """Reject a search evidence budget above the shared limit."""
+
+    with pytest.raises(SystemExit):
+        cli.build_parser().parse_args(
+            ["search", "query", "--max-evidence-tokens", "100001"]
+        )
 
 
 def test_extract_relationships_can_create_one_bulk_proposal(

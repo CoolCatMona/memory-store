@@ -210,6 +210,8 @@ def test_hybrid_search_fuses_lexical_and_semantic_rankings(
         query: str,
         limit: int = 10,
         filters: dict[str, Any] | None = None,
+        *,
+        max_per_path: int | None = None,
     ) -> dict[str, Any]:
         """Return a semantic ranking that overlaps the lexical ranking.
 
@@ -223,7 +225,7 @@ def test_hybrid_search_fuses_lexical_and_semantic_rankings(
             Fake vector search bundle.
         """
 
-        del vault_path, limit, filters
+        del vault_path, limit, filters, max_per_path
         calls.append(query)
         return {
             "status": "ok",

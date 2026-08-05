@@ -49,6 +49,8 @@ retrieval:
   default_limit: 5
   max_limit: 20
   context_max_chars: 6000
+  context_max_tokens: 1500
+  passage_limit_per_result: 1
   graph:
     backend: json
     default_layer: memory
@@ -160,6 +162,7 @@ mem search "project decision" --vault ~/memory/main-memory --json
 mem search "project decision" --vault ~/memory/main-memory --mode hybrid --json
 mem search "project decision" --vault ~/memory/main-memory --mode semantic --json
 mem search "project decision" --vault ~/memory/main-memory --mode hybrid --explain --json
+mem search "project decision" --vault ~/memory/main-memory --max-evidence-tokens 500 --json
 mem search "deployment dependency" --vault ~/memory/main-memory --as-of 2026-07-01 --json
 ```
 
@@ -167,16 +170,21 @@ The search modes are:
 
 - `exact`: use case-insensitive substring matches over title, path, identifier,
   and alias fields.
-- `full-text`: combine exact candidates, document FTS, relationship FTS, and
-  date ranking.
-- `auto`: use full-text signals and add vector results when vector search is
-  enabled.
+- `full-text`: combine one lexical list from identity, source-passage FTS, and
+  document FTS with relationship and date ranking.
+- `auto`: use full-text signals and add source-vector and active derived results.
 - `hybrid`: use the same signals as `auto`.
-- `semantic`: use vector retrieval only.
+- `semantic`: use source-vector and active derived retrieval.
 
 `fulltext`, `fts`, and `lexical` select `full-text`. `vector` selects `semantic`.
 
-The result count cannot exceed `retrieval.max_limit`. The configured character budgets also bound snippets and source excerpts.
+The result count cannot exceed `retrieval.max_limit`. Character and estimated-token budgets bound passages, source excerpts, and fact statements.
+
+Passage results contain exact source evidence in `snippet` and `passages`. The snippet is a bounded prefix of the first selected passage.
+
+Passage data includes normalized body offsets, body-relative line ranges, heading paths, complete source-file hashes, and retrieval signals.
+
+Relationship-only results contain their primary fact evidence in `matched_facts`.
 
 Use `--knowledge-only` to filter top-level results to the supported knowledge
 page types:
@@ -190,7 +198,7 @@ still contain excerpts from their cited raw sources.
 
 Use `-v` to send operation progress to standard error. Repeat it to include the operation timeline in the result.
 
-`--explain` adds retrieval stages, candidate counts, ranking strategy, and generated-layer freshness to the result.
+`--explain` adds retrieval stages, candidate counts, ranking strategy, generated-layer freshness, and derived shadow results.
 
 ```sh
 mem search "project decision" --vault <vault> -v
@@ -219,6 +227,63 @@ Set `MEMORY_LOCAL_ONLY=1` to prevent SentenceTransformers from downloading a mis
 With that setting, vector operations return an error when the configured model is absent from the local cache.
 
 See [Generated indexes](indexes.md#embedding-providers) for local and remote embedding configuration.
+
+## Enable derived proposition retrieval
+
+Enable vector search first. Its configured embedder creates proposition embeddings:
+
+```sh
+mem vector enable --vault <vault>
+mem vector rebuild --vault <vault>
+```
+
+Run the labeled source-only evaluation before you configure the derived layer:
+
+```sh
+mem vector derived disable --vault <vault>
+mem evaluate retrieval --vault <vault> --suite <suite.json> \
+  --output .generated/reports/retrieval-source.json --json
+```
+
+Configure shadow mode next. This mode reports proposition matches without changing result rank:
+
+```sh
+mem vector derived configure --vault <vault> \
+  --mode shadow \
+  --provider ollama \
+  --model <proposition-model>
+mem vector derived rebuild --vault <vault>
+mem search "project decision" --vault <vault> --explain --json
+```
+
+Inspect the generation before active use:
+
+```sh
+mem vector derived check --vault <vault>
+mem vector derived stats --vault <vault>
+```
+
+Use active mode for the measured dual-layer comparison:
+
+```sh
+mem vector derived mode active --vault <vault>
+mem evaluate retrieval --vault <vault> --suite <suite.json> \
+  --output .generated/reports/retrieval-dual.json --json
+```
+
+Compare both reports under the same suite and evidence budget. Keep active mode only when the measured result meets the vault requirements.
+
+Disable derived retrieval when the comparison does not meet those requirements:
+
+```sh
+mem vector derived disable --vault <vault>
+```
+
+The mode command preserves provider settings and generation freshness. The configuration command writes provider policy. Only an explicit derived rebuild calls the proposition provider. Semantic search still calls the configured embedding provider.
+
+Each accepted proposition has an exact source quote. Active search uses proposition text for ranking and returns the quote as evidence.
+
+See [Derived proposition index](indexes.md#derived-proposition-index) for modes, cache behavior, generated files, and remote controls.
 
 ## Enable graph queries
 
@@ -340,7 +405,7 @@ Run a labeled evaluation suite:
 mem evaluate retrieval --vault ~/memory/main-memory --suite retrieval-suite.json --json
 ```
 
-The result includes per-case and aggregate metrics. See [Generated indexes](indexes.md#retrieval-evaluation) for the suite schema.
+The result includes document, passage, provenance, leakage, duplicate-passage, token-budget, and timing metrics. See [Generated indexes](indexes.md#retrieval-evaluation) for the suite schema.
 
 ## Propose a durable note
 
@@ -390,7 +455,9 @@ After validation, it marks the proposal as applied.
 
 In a Git vault, it commits the patch files before it appends the apply-log entry. It then commits `log.md` separately.
 
-Finally, it refreshes the catalog and each enabled graph or vector layer.
+Finally, it refreshes the catalog and each enabled graph or source-vector layer.
+
+The applied source change marks the derived proposition generation stale. Run `mem vector derived rebuild` when that layer is enabled.
 
 If an optional layer refresh fails, the durable commit remains. The command reports the refresh failure in its result.
 

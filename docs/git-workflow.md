@@ -56,7 +56,10 @@ change to an unrelated file does not make the proposal stale.
 2. It creates a content commit.
 3. It appends an entry to `log.md`.
 4. It creates a separate log commit.
-5. It refreshes configured generated indexes.
+5. It refreshes the catalog and each enabled source-vector or graph index.
+
+The source change makes a published derived proposition generation stale. Run
+`mem vector derived rebuild --vault <vault>` to publish a current generation.
 
 The content and log commits are separate Git transactions. The implementation
 attempts to reverse the diff after changed-file validation or source-registry

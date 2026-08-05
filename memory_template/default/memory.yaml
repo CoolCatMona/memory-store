@@ -19,11 +19,13 @@ memory:
   require_sources_for_facts: true
   default_sensitivity: private
 retrieval:
-  # These limits bound one result bundle. They do not limit vault size.
+  # These limits bound one search response. They do not limit vault size.
   default_limit: 5
   max_limit: 20
   candidate_multiplier: 3
   context_max_chars: 6000
+  context_max_tokens: 1500
+  passage_limit_per_result: 1
   snippet_chars: 240
   source_path_limit: 4
   source_snippet_limit: 1
@@ -39,8 +41,19 @@ retrieval:
     model: BAAI/bge-small-en-v1.5
     dimensions: 384
     chunk_chars: 1200
+    chunk_target_tokens: 256
+    chunk_max_tokens: 384
     # A remote endpoint also needs an environment or config permission.
     allow_remote: false
+    derived_memory:
+      # Shadow mode reports derived matches without changing result rank.
+      mode: disabled
+      provider: ollama
+      model: ""
+      max_memories_per_chunk: 4
+      max_memory_chars: 480
+      allow_remote: false
+      remote_max_sensitivity: public
   enable_graph: false
   graph:
     backend: json

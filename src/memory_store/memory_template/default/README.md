@@ -2,8 +2,15 @@
 
 This vault stores durable notes and normalized source pages. Memory Store reads
 the supported YAML frontmatter and Markdown body from each page. It builds
-retrieval and review views from those files. Default initialization creates a
-Git repository. The `--no-git` option creates the files without Git.
+retrieval and review views from those files.
+
+Passage matches return exact Markdown spans from the source layer.
+Relationship-only matches return structured relationship evidence. An optional
+derived layer uses concise propositions for semantic ranking and returns exact
+supporting quotes.
+
+Default initialization creates a Git repository. The `--no-git` option creates
+the files without Git.
 
 ## Vault layout
 
@@ -41,7 +48,11 @@ path.
 
 Markdown pages, `memory.yaml`, policies, and registries are durable state.
 SQLite catalogs, vector indexes, graph databases, reports, and MCP logs are
-generated state. Search can repair missing or stale catalog data.
+generated state. Search refreshes stale catalog and enabled source-vector data.
+
+Derived proposition generation is an explicit provider operation. When derived
+mode is `shadow` or `active`, run `mem vector derived rebuild --vault .` after
+approved source, passage, provider, embedding, scope, or access-policy changes.
 
 Obsidian views and canvases are generated outside `.generated/`. Review their
 manifest and overwrite rules before rebuilding them.
@@ -77,7 +88,7 @@ edits bypass those locks. Regenerate a proposal when apply reports
 
 Factual pages with a status other than `draft` or `candidate` require source
 references when `memory.require_sources_for_facts` is true. Source links let a
-reviewer inspect supporting material. They do not verify the material or the
+reviewer inspect supporting material. Reviewers assess the material and the
 derived claim.
 
 Pages can declare directional relationships:
@@ -104,6 +115,8 @@ participants, several sources, or a longer explanation.
 mem doctor --vault .
 mem validate --vault .
 mem index check --vault .
+mem search "query" --vault . --json
 ```
 
-Run vector, graph, or Obsidian checks only when the vault uses those features.
+Run `mem vector derived check --vault .` when the vault uses the derived layer.
+Run vector, graph, or Obsidian checks when the vault uses those features.

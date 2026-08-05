@@ -4,7 +4,9 @@ Memory Store derives search indexes from vault Markdown and YAML frontmatter. Ma
 
 Generated retrieval files live below `.generated/`. Remove or rebuild them without changing the durable record.
 
-Search and graph query paths compare stored source hashes with the current files. They rebuild a missing, invalid, or stale index before the query.
+Search and graph query paths compare stored source hashes with the current files. They rebuild stale catalog, source-vector, and graph indexes before the query.
+
+Derived proposition generation runs through an explicit rebuild command. Search skips a stale derived generation and reports its state.
 
 Index rebuilds do not run `mem validate` first. Run validation before a rebuild when schema correctness is part of the check.
 
@@ -18,17 +20,18 @@ A passing index check confirms artifact structure and source coverage. Vault val
 
 ## Retrieval architecture
 
-Memory Store separates durable records from three derived retrieval layers:
+Memory Store separates durable records from four generated retrieval layers:
 
 | Layer | Representation | Main query signal | Source authority |
 |---|---|---|---|
-| Catalog | SQLite tables and FTS5 tables | substring, token, metadata, relationship fact, and date | Markdown and frontmatter |
-| Vector | SQLite embeddings with optional `sqlite-vec` table | cosine similarity | Markdown and frontmatter |
+| Catalog | SQLite tables and FTS5 tables | identity, passage text, metadata, relationship fact, and date | Markdown and frontmatter |
+| Source vector | SQLite embeddings with optional `sqlite-vec` table | source-passage similarity | Markdown and frontmatter |
+| Derived propositions | Versioned SQLite generations | concise proposition similarity | Exact quotes in Markdown passages |
 | Graph | JSON property graph with optional Kuzu database | adjacency, path, type, and relationship properties | Markdown, frontmatter, and configured code files |
 
 This design gives each query method a specific role. Lexical search finds shared terms, vector search finds similar wording, and graph search follows explicit connections.
 
-The combined search path ranks each signal separately. It then fuses ranked lists instead of comparing unrelated raw scores.
+The combined search path creates ranked signal lists. It then fuses those lists instead of comparing unrelated raw scores.
 
 The catalog uses [SQLite FTS5](https://www.sqlite.org/fts5.html). FTS5 supplies token matching and the BM25 rank used by the implementation.
 
@@ -60,9 +63,11 @@ The catalog reads these Markdown locations:
 - `wiki/**/*.md`
 - `raw/**/*.md`
 
-It skips files named `README.md`. It also skips each configured denied or excluded path prefix.
+It skips files named `README.md`. It also skips each exact denied or excluded path and its descendants.
 
 `access.denied_paths` blocks direct Memory Store reads. `access.excluded_from_index` removes paths from catalog, vector, graph, and search results.
+
+Markdown discovery rejects symbolic links and Windows junctions. It also rejects files that resolve outside the selected vault.
 
 The default template puts the same prefixes in both lists. Keep this alignment when you add a sensitive area.
 
@@ -84,7 +89,8 @@ These fallbacks make retrieval possible. They do not make an invalid page pass `
 - resolved, unresolved, and ambiguous links;
 - source-page metadata in the catalog `sources` table;
 - explicit relationship assertions;
-- FTS5 tables for documents and relationship assertions.
+- exact source passages with heading paths and source coordinates;
+- FTS5 tables for documents, source passages, and relationship assertions.
 
 Link resolution gives an exact vault path priority. Relative Markdown links resolve from the source page directory.
 
@@ -99,20 +105,24 @@ Bare wiki links resolve by basename and title only when the combined match is un
 | Mode | Signals used |
 |---|---|
 | `exact` | Case-insensitive substring search over title, path, ID, and alias |
-| `full-text`, `fulltext`, `fts`, `lexical` | Exact candidates, document FTS, relationship FTS, and date ranking |
-| `auto` | Full-text signals plus vector results when vector search is enabled |
+| `full-text`, `fulltext`, `fts`, `lexical` | Identity candidates, source-passage FTS, document FTS, relationship FTS, and date ranking |
+| `auto` | Full-text signals plus source-vector and active derived-proposition results |
 | `hybrid` | The same signals as `auto` |
-| `semantic`, `vector` | Vector results only |
+| `semantic`, `vector` | Source-vector results plus active derived-proposition results |
 
 The `exact` name refers to the selected fields. Its SQL match uses `%query%`, so it also returns substring matches.
 
-FTS converts alphanumeric query terms into an `OR` expression. SQLite BM25 orders the matching documents and assertions.
+FTS converts alphanumeric query terms into an `OR` expression. SQLite BM25 orders matching passages, documents, and assertions.
+
+Identity, source-passage FTS, and document FTS candidates enter one consolidated lexical list. Relationship and temporal matches enter their own ranked lists.
+
+Passage searches request an expanded candidate pool and cap returned candidates for each path. Final recall still depends on the provider, query, and candidate limit.
 
 `auto` and `hybrid` currently select the same signals. When vector search is enabled, their result metadata uses the `hybrid` label.
 
 When more than one ranked list has results, search uses RRF. One available list keeps its native ordering.
 
-Vector-only modes return a warning and no results when vector search is disabled.
+Enable vector search before you use a vector-only mode.
 
 ### Relationship and date signals
 
@@ -155,11 +165,16 @@ This filter affects top-level results. A selected page can still return bounded 
 Each result can include:
 
 - path, ID, title, type, status, confidence, and sensitivity;
-- a body snippet;
+- a compatibility `snippet` copied from the first exact source passage;
+- a `passages` array with heading paths, normalized body offsets, body-relative line ranges, complete source-file hashes, and retrieval signals;
 - cited source paths and source snippets;
 - matched relationship facts;
-- lexical, semantic, fact, and date ranks;
+- identity, lexical-passage, semantic-passage, derived, fact, and date ranks;
 - page-specific warnings.
+
+`snippet` contains an exact prefix of the first returned passage. `snippet_chars` bounds this compatibility field. The `passages` array contains the selected evidence and complete provenance.
+
+Derived proposition text appears only in explicit explain diagnostics. A derived match returns its exact supporting quote as evidence.
 
 The response also includes bounded related pages and combined warnings.
 
@@ -179,6 +194,8 @@ retrieval:
   max_limit: 20
   candidate_multiplier: 3
   context_max_chars: 6000
+  context_max_tokens: 1500
+  passage_limit_per_result: 1
   snippet_chars: 240
   source_path_limit: 4
   source_snippet_limit: 1
@@ -193,17 +210,43 @@ retrieval:
 
 `candidate_multiplier` increases the internal candidate count before final ranking. It does not increase the returned result count.
 
-`context_max_chars` counts result snippets, source excerpts, and fact statements. It excludes metadata and an explicit `mem read` response.
+`context_max_chars` and `context_max_tokens` bound returned passages, source excerpts, and relationship evidence. The token value uses a deterministic model-neutral estimate.
 
-The other values limit each evidence type. `--explain` reports the configured budget and the returned context count.
+Relationship evidence includes each returned predicate, target, statement, and evidence value. All non-empty values consume both budgets.
+
+The response labels the token count as estimated. It excludes JSON metadata, caller instructions, and an explicit `mem read` response.
+
+`snippet_chars` limits the compatibility snippet. Evidence accounting counts its matching passage text once.
+
+`passage_limit_per_result` limits exact source spans for one document. Search removes duplicate and overlapping spans before budget allocation.
+
+The allocator first gives each ranked result one primary evidence item. It compares the best passage and relationship record by lexical query relevance. A relationship wins an equal score.
+
+A relationship-only result receives its matched relationship fields in this pass.
+
+The allocator can omit optional relationship fields or shorten a statement to fit. It sets `metadata_truncated: true` when it omits fields.
+
+Further passes add passages, facts, and source excerpts across ranked results. Each pass follows result rank.
+
+An oversized passage can become an exact query-centered subspan when it contains a literal query term. Search adjusts its coordinates and sets `truncated: true`.
+
+Search omits an oversized semantic passage when the remaining budget cannot hold it and its text has no literal query term. A truncated record keeps its indexed `chunk_id` and reports the selected subspan coordinates.
+
+The other values limit each evidence type. `--max-evidence-tokens` overrides the estimated-token budget for one CLI search.
+
+`--explain` reports both budgets, returned evidence counts, selected signals, and generated-layer state.
 
 ## Index freshness
 
-The catalog records a SHA-256 hash for each indexed file. `mem index check` compares those records with the current indexable files.
+The catalog records a SHA-256 hash for each indexed file. `mem index check` compares those records with the current indexable files and reconstructed rows.
+
+Search runs this catalog check before retrieval. Its validation work grows with the indexed Markdown and catalog row count.
 
 Search rebuilds the catalog when the check reports missing files, removed files, changed hashes, schema differences, or database errors.
 
-Vector and graph manifests store their own source hashes and configuration. Their query paths follow the same rebuild pattern.
+Source-vector and graph manifests store their own source hashes and configuration. Their query paths follow the same rebuild pattern.
+
+The derived manifest records source hashes, prompt version, mode, and non-secret provider summaries. Its configuration fingerprint covers passage settings, effective provider values, embedding configuration, access policy, and vault scope. Search reports a stale derived generation and continues with source retrieval. Run `mem vector derived rebuild` to publish a current generation.
 
 Each retrieval layer uses a separate cross-process lock. A query and rebuild in the same layer run one at a time.
 
@@ -218,6 +261,19 @@ A retrieval suite records expected and forbidden result paths for named queries:
       "query": "current deployment dependency",
       "expected_paths": ["wiki/projects/deployment.md"],
       "forbidden_paths": ["wiki/projects/unrelated.md"],
+      "expected_passages": [
+        {
+          "path": "wiki/projects/deployment.md",
+          "text": "The deployment depends on the gateway."
+        }
+      ],
+      "forbidden_passages": [
+        {
+          "path": "wiki/projects/deployment.md",
+          "text": "retired gateway"
+        }
+      ],
+      "max_evidence_tokens": 500,
       "mode": "hybrid",
       "limit": 5,
       "as_of": "2026-08-05"
@@ -232,7 +288,9 @@ Run the suite:
 mem evaluate retrieval --vault <vault> --suite retrieval-suite.json --json
 ```
 
-The report includes recall at k, reciprocal rank, forbidden-path leakage, returned context size, and duration.
+The report uses schema version 2. It includes path recall, reciprocal rank, passage recall, passage precision, provenance validation, duplicate returned passage identities, forbidden evidence, returned evidence size, token-budget checks, and duration.
+
+`expected_passages` and `forbidden_passages` contain exact `{path, text}` substring labels. The evaluator searches all returned evidence for each forbidden label. This check covers result snippets, passages, source snippets, and returned relationship fields. The relationship fields are predicate, target, statement, and evidence. The case report records matches in `leaked_forbidden_evidence`. Existing path-only suites remain valid.
 
 An output file must stay below `.generated/reports/`:
 
@@ -245,7 +303,7 @@ Use a suite that represents real vault questions. The metrics describe only the 
 
 ## Vector index
 
-Vector retrieval embeds indexed document chunks and relationship statements. It compares the query vector with stored vectors by cosine similarity.
+Vector retrieval embeds indexed source passages and relationship statements. It compares the query vector with stored vectors by cosine similarity.
 
 Install the vector dependencies from the Memory Store checkout:
 
@@ -265,7 +323,8 @@ The default vector configuration uses:
 - embedder `sentence-transformers`;
 - model `BAAI/bge-small-en-v1.5`;
 - 384 dimensions;
-- a 1,200-character soft chunk target.
+- a 256-token target;
+- hard bounds of 384 estimated tokens and 1,200 characters.
 
 Install the model, enable the layer, and build it:
 
@@ -285,9 +344,7 @@ mem search "boundary between work and personal context" --vault <vault> --mode h
 
 ### Vector configuration
 
-`mem vector enable` writes a new `retrieval.vector` mapping. It preserves only the prior `chunk_chars` value.
-
-Set additional values, such as `allow_remote`, after this command:
+`mem vector enable` merges the selected provider into the existing `retrieval.vector` mapping. It preserves passage, remote, and derived-proposition settings.
 
 ```yaml
 retrieval:
@@ -298,7 +355,17 @@ retrieval:
     model: BAAI/bge-small-en-v1.5
     dimensions: 384
     chunk_chars: 1200
+    chunk_target_tokens: 256
+    chunk_max_tokens: 384
     allow_remote: false
+    derived_memory:
+      mode: disabled
+      provider: ollama
+      model: ""
+      max_memories_per_chunk: 4
+      max_memory_chars: 480
+      allow_remote: false
+      remote_max_sensitivity: public
 ```
 
 Supported storage backends are `sqlite` and `sqlite-vec`.
@@ -321,17 +388,84 @@ Vector rebuild creates:
 .generated/indexes/vector-manifest.json
 ```
 
-Body text splits at blank lines. The chunk size is a soft target because one long paragraph remains one chunk.
+The shared Markdown chunker includes headings, paragraphs, lists, tables, and fenced code. It splits oversized blocks at deterministic source boundaries.
+
+Each source passage stores exact text and separate embedding text. It also stores the heading breadcrumb, normalized body offsets, body-relative lines, complete source-file hash, and estimated-token count.
+
+Title and heading context enter the embedding text. The configured token and character limits include this context. Returned evidence keeps the exact Markdown span.
 
 Each explicit relationship with a statement becomes a separate relationship chunk. The text includes source title, predicate, target, and statement.
 
-`vector_chunks.json` stores chunk metadata and hashes without chunk text. `vector.sqlite` stores the text, metadata, embedding JSON, and optional `vec0` rows.
+`vector_chunks.json` stores passage metadata and hashes without passage text. `vector.sqlite` stores exact text, embedding text, provenance, embedding JSON, and optional `vec0` rows.
 
-The manifest records schema version, provider, model, dimensions, backend, chunk count, configuration, and source hashes.
+The manifest records schema version 3, chunker version, passage limits, provider, model, dimensions, backend, unit counts, configuration, and source hashes. Its effective provider data includes environment-selected endpoint and model values without credentials.
+
+The rebuild validates its staged SQLite database. It moves the database and chunk report into place before it moves the manifest. Search treats the manifest as the publication marker.
 
 `mem vector doctor` checks provider configuration and dependencies. `mem vector stats` reports stored chunk and document counts.
 
 `mem vector wipe` removes the three generated vector files. It leaves `memory.yaml` unchanged.
+
+### Derived proposition index
+
+The optional derived layer creates concise propositions from source passages. Every accepted proposition contains an exact quote from its source passage.
+
+The proposition supports semantic ranking. Search returns the quote and its source coordinates as evidence.
+
+Enable the source-vector layer first. The same embedding provider creates proposition embeddings.
+
+Configure the derived layer without calling its proposition provider:
+
+```sh
+mem vector enable --vault <vault>
+mem vector derived configure --vault <vault> \
+  --mode shadow \
+  --provider ollama \
+  --model <proposition-model>
+```
+
+Build and inspect one generation:
+
+```sh
+mem vector derived rebuild --vault <vault>
+mem vector derived check --vault <vault>
+mem vector derived stats --vault <vault>
+mem vector derived mode active --vault <vault>
+```
+
+The modes have these effects:
+
+| Mode | Build | Query | Combined rank |
+|---|---|---|---|
+| `disabled` | Skipped | Skipped | No derived signal |
+| `shadow` | Explicit | Included in explain diagnostics | Unchanged |
+| `active` | Explicit | Searched with the configured embedder | Derived path ranking enters RRF |
+
+Search reads the published proposition index. The proposition provider runs only during `mem vector derived rebuild`. Semantic search still calls the configured embedding provider for the query. A source or configuration change marks the published generation stale.
+
+`mem vector derived mode` changes `shadow` to `active`, or `active` to `shadow`, without replacing provider settings. A mode-only change keeps the published generation current.
+
+Source retrieval continues while a derived generation is stale. The next explicit derived rebuild publishes the current source snapshot.
+
+The generated layout is:
+
+```text
+.generated/indexes/derived-memory/current.json
+.generated/indexes/derived-memory/generations/<generation-id>/index.sqlite
+.generated/indexes/derived-memory/generations/<generation-id>/manifest.json
+```
+
+The rebuild validates the complete staged generation. It then replaces `current.json` atomically. A failed rebuild keeps the current pointer.
+
+Deep validation and search compare each proposition with its cached, validated provider response. They also recompute its content identity.
+
+The SQLite database stores portable embedding JSON. Derived search uses Python cosine similarity.
+
+The generation stores validated provider output for unchanged-input cache reuse. It reuses an embedding when proposition text and the effective embedding configuration match.
+
+Run `mem vector derived disable` to stop derived retrieval. Run `mem vector derived wipe` to remove its generated generations.
+
+See [Retrieval architecture](retrieval-architecture.md) for requirements, provenance, ranking, and research evidence.
 
 ### Embedding providers
 
@@ -384,19 +518,43 @@ retrieval:
 $env:MEMORY_STORE_ALLOW_REMOTE_EMBEDDINGS = "true"
 ```
 
-The vector rebuild prepares chunks after denied and excluded path filters. It sends every prepared chunk to the configured embedding provider.
+The vector rebuild prepares source passages and relationship embedding text after denied-path, index-exclusion, and vault-scope filters. It sends every prepared unit to the configured embedding provider.
 
-Frontmatter scope limits returned search results. It does not remove a file from the embedding input.
+This source-vector corpus contains each path permitted by those path and scope filters. Search applies the filters again before it returns results.
 
 The implementation submits the complete chunk list in one provider call. Provider input limits can reject a large rebuild.
 
 The [OpenAI embeddings API](https://developers.openai.com/api/reference/resources/embeddings/methods/create) documents per-input and combined request limits for that service.
 
-Page sensitivity does not filter vector embedding input. The vector path also has no pre-request secret-pattern scan.
+Embedding input can contain every sensitivity level permitted by the path and scope filters. A remote provider also receives each semantic search query.
+
+Path and scope controls filter indexed source data. They do not inspect or redact search-query text.
 
 Review the indexed corpus before remote use. Put excluded material under denied and excluded path prefixes before the rebuild.
 
-`MEMORY_LOCAL_ONLY=1` sets `local_files_only` for SentenceTransformers model loading. It does not block Ollama or HTTP endpoint providers.
+`MEMORY_LOCAL_ONLY=1` sets `local_files_only` for SentenceTransformers model loading. Ollama and HTTP endpoint providers use their endpoint policy.
+
+### Remote proposition data flow
+
+A non-loopback proposition provider requires both permissions:
+
+```yaml
+retrieval:
+  vector:
+    derived_memory:
+      allow_remote: true
+      remote_max_sensitivity: public
+```
+
+```powershell
+$env:MEMORY_STORE_ALLOW_REMOTE_DERIVED_MEMORY = "true"
+```
+
+The explicit derived rebuild applies denied paths, excluded paths, and vault scope before generation. It skips passages above the sensitivity ceiling.
+
+The rebuild scans outbound source passages and prompts for known secret patterns. It accepts strict JSON and exact evidence quotes. Credentials remain in the configured environment file.
+
+The configured vector provider embeds accepted propositions. It also embeds semantic search queries. A remote embedder uses its separate remote-embedding permission.
 
 ### Local hash test provider
 

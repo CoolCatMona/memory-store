@@ -119,6 +119,23 @@ When setup changes a JSONC file, it writes formatted JSON. This operation remove
 
 `--force` permits replacement of an invalid JSON or JSONC file. It does not replace unrelated valid object fields.
 
+### Refresh managed instructions
+
+Run agent setup again after a Memory Store upgrade. Preview the managed instruction and server changes first:
+
+```sh
+mem setup agent <agent> --mode mcp --scope <user-or-project> \
+  --vault <vault> --dry-run --verbose
+```
+
+Run the same command without `--dry-run` after review. Setup replaces the matching marker-delimited block and keeps text outside that block.
+
+Setup appends a managed block when the target file has no matching markers.
+
+Project-scoped Claude setup refreshes the managed blocks in `AGENTS.md` and `CLAUDE.md`. User-scoped setup refreshes the selected agent's global instruction file.
+
+Start a new agent session after the refresh. The new session starts the configured MCP server with the current command and instructions.
+
 ## stdio transport
 
 Stdio is the default transport. The MCP client starts the server as a child process.
@@ -293,6 +310,20 @@ The proxy profile exposes one `memory` tool. Its `action` value selects one of t
 
 Search can rebuild a stale catalog or enabled vector index. Graph queries can rebuild a stale graph.
 
+Search reads a published derived-proposition generation in shadow or active mode. It reports stale derived data and continues with source retrieval.
+
+Passage matches return exact Markdown spans in `snippet` and `passages`. The snippet is a bounded prefix of the first passage.
+
+Relationship-only matches return structured evidence in `matched_facts`. They can omit `snippet` and `passages`.
+
+Passage records include heading paths, normalized body positions, body-relative line ranges, complete source-file hashes, and retrieval signals.
+
+A relationship-only result returns its primary fact evidence in `matched_facts`.
+
+Set `max_evidence_tokens` to replace the configured estimated-token budget for one request. The MCP schema accepts an integer from 1 through 100,000.
+
+Derived configuration, rebuild, check, statistics, and wipe operations use the `mem vector derived` CLI commands. MCP search consumes the published generation.
+
 Patch validation normalizes proposal files and updates validation metadata. It does not apply the proposed durable changes.
 
 The full-profile evaluator can write a report when its input requests an output path. Reports must remain below `.generated/reports/`.
@@ -337,6 +368,8 @@ See the [MCP progress specification](https://modelcontextprotocol.io/specificati
 
 `memory_search` accepts `"explain": true`. The result then includes freshness checks, candidate counts, selected signals, and a content-free timeline.
 
+When derived retrieval is enabled, explain diagnostics can include generated proposition text. Normal result evidence contains the exact source quote.
+
 `memory_apply_patch` and `memory_graph_rebuild` also accept `"explain": true` in the full profile.
 
 ## Proposals and durable apply
@@ -365,7 +398,9 @@ Apply performs these operations:
 3. It applies the reviewed diff and validates changed vault files.
 4. It registers approved raw sources through a serialized registry update.
 5. It records the proposal lifecycle and appends `log.md`.
-6. It rebuilds the catalog and each enabled retrieval layer.
+6. It rebuilds the catalog and enabled deterministic retrieval layers.
+
+An applied Markdown change makes the derived proposition generation stale. Run `mem vector derived rebuild --vault <vault>` after apply when derived mode is `shadow` or `active`.
 
 In a Git vault, apply creates one content commit and one apply-log commit. The result returns both commit hashes.
 

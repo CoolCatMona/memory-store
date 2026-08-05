@@ -8,7 +8,11 @@ searches, indexes, and updates each vault.
 SQLite, vector, vault-graph, and Obsidian outputs are derived views. Memory
 Store can rebuild them from vault files. The code graph also reads registered
 source repositories. Local providers are the default. Hosted embedding and
-extraction providers require explicit configuration.
+proposition or relationship-extraction providers require explicit configuration.
+
+Passage matches return exact Markdown spans. Relationship-only matches return
+structured relationship evidence. An optional derived-proposition layer adds
+a semantic ranking signal with exact supporting quotes.
 
 ## Start
 
@@ -44,6 +48,7 @@ documented targets. The proposal workflow applies to durable note changes.
 - [Command and workflow guide](docs/usage.md)
 - [Architecture](DESIGN.md)
 - [Generated indexes](docs/indexes.md)
+- [Retrieval architecture](docs/retrieval-architecture.md)
 - [MCP integration](docs/mcp.md)
 - [Relationship review](docs/relationship-enrichment.md)
 - [Graph visualization](docs/graph-visualization.md)

@@ -20,12 +20,15 @@ class MemoryConfigError(RuntimeError):
 SCALAR_TRUE = {"true", "yes", "on"}
 SCALAR_FALSE = {"false", "no", "off"}
 SCALAR_NULL = {"null", "none", "~"}
+MAX_EVIDENCE_TOKENS = 100_000
 
 RETRIEVAL_SETTING_DEFAULTS = {
     "default_limit": 6,
     "max_limit": 20,
     "candidate_multiplier": 3,
     "context_max_chars": 6000,
+    "context_max_tokens": 1500,
+    "passage_limit_per_result": 1,
     "snippet_chars": 240,
     "source_path_limit": 4,
     "source_snippet_limit": 1,
@@ -383,6 +386,20 @@ def retrieval_settings(config: dict[str, Any]) -> dict[str, int]:
             RETRIEVAL_SETTING_DEFAULTS["context_max_chars"],
             minimum=500,
             maximum=100_000,
+        ),
+        "context_max_tokens": config_int(
+            retrieval.get("context_max_tokens"),
+            "retrieval.context_max_tokens",
+            RETRIEVAL_SETTING_DEFAULTS["context_max_tokens"],
+            minimum=64,
+            maximum=MAX_EVIDENCE_TOKENS,
+        ),
+        "passage_limit_per_result": config_int(
+            retrieval.get("passage_limit_per_result"),
+            "retrieval.passage_limit_per_result",
+            RETRIEVAL_SETTING_DEFAULTS["passage_limit_per_result"],
+            minimum=1,
+            maximum=10,
         ),
         "snippet_chars": config_int(
             retrieval.get("snippet_chars"),

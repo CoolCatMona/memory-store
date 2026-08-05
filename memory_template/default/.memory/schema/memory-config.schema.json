@@ -78,6 +78,8 @@
         "max_limit": { "type": "integer", "minimum": 1, "maximum": 100 },
         "candidate_multiplier": { "type": "integer", "minimum": 1, "maximum": 10 },
         "context_max_chars": { "type": "integer", "minimum": 500, "maximum": 100000 },
+        "context_max_tokens": { "type": "integer", "minimum": 64, "maximum": 100000 },
+        "passage_limit_per_result": { "type": "integer", "minimum": 1, "maximum": 10 },
         "snippet_chars": { "type": "integer", "minimum": 80, "maximum": 2000 },
         "source_path_limit": { "type": "integer", "minimum": 0, "maximum": 25 },
         "source_snippet_limit": { "type": "integer", "minimum": 0, "maximum": 10 },
@@ -98,7 +100,29 @@
             "model": { "type": "string" },
             "dimensions": { "type": "integer", "minimum": 1 },
             "chunk_chars": { "type": "integer", "minimum": 1 },
-            "allow_remote": { "type": "boolean" }
+            "chunk_target_tokens": { "type": "integer", "minimum": 16, "maximum": 8192 },
+            "chunk_max_tokens": { "type": "integer", "minimum": 16, "maximum": 8192 },
+            "allow_remote": { "type": "boolean" },
+            "derived_memory": {
+              "type": "object",
+              "properties": {
+                "mode": { "type": "string", "enum": ["disabled", "shadow", "active"] },
+                "provider": { "type": "string", "enum": ["ollama", "openai", "azure-openai", "openai-compatible"] },
+                "model": { "type": "string" },
+                "max_memories_per_chunk": { "type": "integer", "minimum": 1, "maximum": 20 },
+                "max_memory_chars": { "type": "integer", "minimum": 80, "maximum": 2000 },
+                "allow_remote": { "type": "boolean" },
+                "base_url": { "type": "string", "minLength": 1 },
+                "endpoint": { "type": "string", "minLength": 1 },
+                "api_version": { "type": "string", "minLength": 1 },
+                "timeout": { "type": "integer", "minimum": 1, "maximum": 300 },
+                "json_mode": { "type": "boolean" },
+                "remote_max_sensitivity": {
+                  "type": "string",
+                  "enum": ["public", "private", "internal", "confidential", "restricted"]
+                }
+              }
+            }
           }
         },
         "enable_graph": { "type": "boolean" },

@@ -913,6 +913,40 @@ def test_openai_compatible_provider_uses_embeddings_endpoint(monkeypatch: pytest
     assert calls[0]["headers"]["Authorization"] == "Bearer secret"
 
 
+@pytest.mark.parametrize(
+    "indices",
+    [
+        [0, 0],
+        [0, 2],
+        [1, 2],
+    ],
+)
+def test_openai_compatible_provider_rejects_noncontiguous_indices(
+    monkeypatch: pytest.MonkeyPatch,
+    indices: list[int],
+) -> None:
+    """Reject provider rows that cannot map one-to-one to request inputs."""
+
+    def fake_post(
+        self: OpenAICompatibleEmbeddingProvider,
+        url: str,
+        payload: dict,
+        headers: dict | None = None,
+    ) -> dict:
+        return {
+            "data": [
+                {"index": index, "embedding": [1.0, 0.0]}
+                for index in indices
+            ]
+        }
+
+    monkeypatch.setattr(OpenAICompatibleEmbeddingProvider, "post_json", fake_post)
+    provider = OpenAICompatibleEmbeddingProvider("local-model", 2, "http://127.0.0.1:8000/v1")
+
+    with pytest.raises(RuntimeError, match="unique and contiguous"):
+        provider.encode(["alpha", "beta"])
+
+
 def test_search_returns_source_snippets(tmp_path: Path, personal_vault: Path) -> None:
     """Return cited source excerpts in search evidence bundles."""
     source = tmp_path / "snippet-source.md"

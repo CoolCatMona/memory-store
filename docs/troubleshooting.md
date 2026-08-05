@@ -225,6 +225,36 @@ Generated MCP configurations set `MEMORY_LOCAL_ONLY=1`.
 
 If the configured model name differs, pass that model name to `mem vector model install`.
 
+## Search reports a stale derived proposition index
+
+Source edits, passage settings, provider settings, embedding settings, vault scope, and access-policy changes invalidate the derived generation.
+
+The derived rebuild uses an enabled vector layer and its configured embedding provider. Check that layer first:
+
+```sh
+mem vector doctor --vault <vault>
+```
+
+Enable vector retrieval when `retrieval.enable_vector` is false:
+
+```sh
+mem vector enable --vault <vault>
+```
+
+Inspect and rebuild it explicitly:
+
+```sh
+mem vector derived check --vault <vault>
+mem vector derived rebuild --vault <vault>
+mem vector derived stats --vault <vault>
+```
+
+Search continues with source passages while the derived generation is stale.
+
+A provider failure keeps the prior published pointer. Correct the provider configuration, and then repeat the rebuild.
+
+Remote generation requires both `retrieval.vector.derived_memory.allow_remote: true` and `MEMORY_STORE_ALLOW_REMOTE_DERIVED_MEMORY=true`.
+
 ## A Git hook cannot find `mem`
 
 The generated pre-commit hook calls `mem validate --vault . --changed-only`.

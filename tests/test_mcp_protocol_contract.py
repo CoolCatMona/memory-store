@@ -168,6 +168,10 @@ def test_tools_publish_strict_inputs_annotations_and_structured_results(vault: P
     assert by_name["memory_search"]["annotations"]["readOnlyHint"] is True
     assert by_name["memory_search"]["inputSchema"]["properties"]["explain"]["type"] == "boolean"
     assert by_name["memory_search"]["inputSchema"]["properties"]["as_of"]["maxLength"] == 10
+    assert (
+        by_name["memory_search"]["inputSchema"]["properties"]["max_evidence_tokens"]["maximum"]
+        == 100_000
+    )
     assert by_name["memory_graph_propose_relationship"]["annotations"]["readOnlyHint"] is False
     assert by_name["memory_graph_propose_relationship"]["annotations"]["destructiveHint"] is False
     relationship_schema = by_name["memory_graph_propose_relationship"]["inputSchema"]["properties"]["relationship"]
@@ -400,7 +404,12 @@ def test_mcp_forwards_search_relationship_and_evaluation_arguments(
         "tools/call",
         {
             "name": "memory_search",
-            "arguments": {"query": "historical dependency", "as_of": "2026-06-01", "explain": True},
+            "arguments": {
+                "query": "historical dependency",
+                "as_of": "2026-06-01",
+                "explain": True,
+                "max_evidence_tokens": 321,
+            },
         },
     )
     proposal_result = rpc(
@@ -422,6 +431,7 @@ def test_mcp_forwards_search_relationship_and_evaluation_arguments(
     assert search_result["result"]["isError"] is False
     assert proposal_result["result"]["isError"] is False
     assert captured["search"]["as_of"] == "2026-06-01"
+    assert captured["search"]["max_evidence_tokens"] == 321
     assert captured["proposal"]["match_id"] == "rel_existing"
     assert captured["proposal"]["clear_fields"] == ["valid_to"]
 

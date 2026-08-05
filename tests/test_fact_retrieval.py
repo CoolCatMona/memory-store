@@ -156,6 +156,44 @@ def test_relationship_statement_and_target_alias_are_retrieval_signals(tmp_path:
     assert linked["matched_facts"][0]["kind"] == "fact"
 
 
+def test_fact_only_search_spends_a_small_budget_on_the_matched_fact(tmp_path: Path) -> None:
+    """Do not replace a relationship-only match with an unrelated body opening."""
+
+    vault = scaffold_vault(tmp_path / "vault", "general", "Memory", init_git=False)
+    write_source(vault / "raw" / "imports" / "fact-evidence.md")
+    write_page(
+        vault / "wiki" / "projects" / "target.md",
+        page_id="project_fact_target",
+        title="Recovery Target",
+    )
+    write_page(
+        vault / "wiki" / "projects" / "subject.md",
+        page_id="project_fact_subject",
+        title="Recovery Subject",
+        relationship_yaml=fact_relationship(
+            relationship_id="rel_recovery_code",
+            target="project_fact_target",
+            statement="The emergency recovery code is cobalt lantern.",
+            valid_from="2026-07-01",
+        ),
+    )
+    rebuild_index(vault)
+
+    bundle = search(
+        vault,
+        "cobalt lantern",
+        mode="full-text",
+        limit=5,
+        max_evidence_tokens=5,
+    )
+
+    result = next(item for item in bundle["results"] if item["path"] == "wiki/projects/subject.md")
+    assert result["passages"] == []
+    assert result["snippet"] == ""
+    assert "cobalt lantern" in result["matched_facts"][0]["statement"]
+    assert bundle["evidence"]["estimated_tokens"] <= 5
+
+
 def test_structural_relationship_matches_are_labeled(tmp_path: Path) -> None:
     """Distinguish entity-link signals from evidence-backed fact assertions."""
 
@@ -211,7 +249,7 @@ def test_relationship_statements_are_semantic_vector_chunks(tmp_path: Path) -> N
     rebuilt = rebuild_vectors(vault)
     result = search_vectors(vault, "luminous zircon routing", limit=20)
 
-    assert rebuilt["manifest"]["schema_version"] == 2
+    assert rebuilt["manifest"]["schema_version"] == 3
     assertion = next(
         item for item in result["results"] if item["relationship_id"] == "rel_semantic_assertion"
     )

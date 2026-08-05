@@ -10,8 +10,8 @@ state. Generated retrieval, report, MCP log, and view artifacts remain rebuildab
 When `memory.require_sources_for_facts` is true, factual pages with a status
 other than `draft` or `candidate` must cite an existing vault-local source.
 
-A source link supports inspection and provenance. It does not prove that the
-source or the page is correct. Record uncertainty with status, confidence,
+A source link supports inspection and provenance. Reviewers assess source
+quality and page correctness. Record uncertainty with status, confidence,
 review dates, or a contradiction page.
 
 Relationship assertions that record durable facts must cite evidence under
@@ -42,6 +42,14 @@ Denied paths restrict Memory Store operations. They do not restrict a process
 that already has direct filesystem access.
 
 Local providers are the default. A configured remote embedding provider
-receives indexed page chunks. A configured remote extraction provider receives
-a bounded source excerpt and entity catalog. Review provider settings before
-remote use.
+receives indexed source passages, relationship text, and accepted proposition
+text. It also receives semantic search queries. Denied paths, index exclusions,
+and vault scope define the source-vector corpus. They do not filter query text.
+
+A remote proposition provider requires its configuration permission and the
+environment permission. It receives passages within the configured sensitivity
+ceiling after a known-secret scan. Accepted propositions include exact source
+quotes.
+
+A configured remote extraction provider receives a bounded source excerpt and
+entity catalog. Review all provider settings before remote use.

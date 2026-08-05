@@ -75,6 +75,8 @@ def test_claude_instructions_use_note_proposals_for_single_page_writes(tmp_path:
     assert "`mem propose-note" in instructions
     assert "one durable memory page" in instructions
     assert "`mem propose --vault" not in instructions
+    assert f'mem search "<query>" --vault "{tmp_path.as_posix()}" --explain --json' in instructions
+    assert f'mem search "<query>" --vault "{tmp_path.as_posix()}" --knowledge-only' in instructions
 
 
 def test_pi_instructions_use_note_proposals_for_single_page_writes(tmp_path: Path) -> None:
@@ -85,6 +87,7 @@ def test_pi_instructions_use_note_proposals_for_single_page_writes(tmp_path: Pat
     assert "`mem propose-note" in instructions
     assert "one durable memory page" in instructions
     assert "`mem propose --vault" not in instructions
+    assert 'mem search "<query>" --vault' in instructions
 
 
 def test_generated_agent_instructions_explain_relationship_lifecycle(tmp_path: Path) -> None:
@@ -96,3 +99,5 @@ def test_generated_agent_instructions_explain_relationship_lifecycle(tmp_path: P
     assert "Model-assisted relationship extraction returns candidates only" in instructions
     assert "Do not edit Kuzu" in instructions
     assert "`mem graph relationships" in instructions
+    assert f'mem search "<query>" --vault "{tmp_path.as_posix()}" --explain --json' in instructions
+    assert f'mem search "<query>" --vault "{tmp_path.as_posix()}" --knowledge-only' in instructions

@@ -734,10 +734,10 @@ How to use it:
 - {mode_line}
 - Do an early memory check for tasks involving user preferences, project history, architecture decisions, recurring workflows, known issues, people, systems, or long-running context.
 - Search before answering questions about stored decisions, people, preferences, projects, prior research, or past implementation work.
-- Read specific pages before relying on them.
+- Use returned exact source passages or structured relationship evidence for focused answers. Read a page when the task needs wider context or complete-page verification.
 - When graph tools are available, use them to follow citations, related pages, ownership, aliases, supersession, and explicit fact relationships that keyword search may miss. Query the memory layer first; use the code layer only for an attached source-code graph.
-- When retrieval looks stale, incomplete, or unexpectedly ranked, use `memory_search` with `explain: true` or `mem search --explain --json`. Start with the configured result limit and read the highest-ranked pages before widening the search.
-- Use `knowledge_only: true` or `mem search --knowledge-only` to filter top-level results to supported knowledge page types. Omit it for direct evidence research.
+- When retrieval looks stale, incomplete, or unexpectedly ranked, use `memory_search` with `explain: true` or `mem search "<query>" --vault "{to_posix_path(root)}" --explain --json`. Start with the configured result limit and inspect the highest-ranked passages before widening the search.
+- Use `knowledge_only: true` or `mem search "<query>" --vault "{to_posix_path(root)}" --knowledge-only` to filter top-level results to supported knowledge page types. Omit it for direct evidence research.
 - For CLI diagnosis, `-v` streams metadata-only progress to stderr and `-vv` also includes the operation timeline in the result.
 - For stdio MCP integrations, the agent client owns the server process. Do not launch a detached `mem mcp serve`; after upgrading the CLI or MCP configuration, start a new agent session so it launches the updated server.
 - Supported proposal, apply, and generated-index operations use vault-local locks on one local filesystem. Direct file edits bypass these locks.
@@ -785,7 +785,7 @@ Vault rules:
 - Do not patch `log.md`; `mem apply-patch` appends the apply log. A Git-enabled vault commits that log after the content commit.
 - Patch `index.md` only when the change affects human navigation.
 - Patch `CHANGELOG.md` only for vault structure, schema, policy, or tooling changes.
-- If memory is edited manually, run `mem index rebuild`, `mem vector rebuild` when vector search is enabled, and `mem graph rebuild` when graph search is enabled.
+- If memory is edited manually, run `mem index rebuild`, `mem vector rebuild` when vector search is enabled, and `mem graph rebuild` when graph search is enabled. Run `mem vector derived rebuild` when derived propositions are enabled.
 
 When to propose memory:
 - The user explicitly says to remember, save, store, capture, or update memory.
@@ -804,6 +804,7 @@ Command reference:
 - `mem search "query" --vault "{to_posix_path(root)}" --knowledge-only --json`
 - `mem search "query" --vault "{to_posix_path(root)}" --explain --json` when diagnosing retrieval.
 - `mem read <path> --vault "{to_posix_path(root)}" --json`
+- `mem vector derived check --vault "{to_posix_path(root)}"`
 - `mem graph relationships --vault "{to_posix_path(root)}" --json`
 - `mem graph relationship-audit --vault "{to_posix_path(root)}" --max-pages 1 --json`
 - `mem graph propose-relationship --vault "{to_posix_path(root)}" --help`
@@ -839,9 +840,10 @@ Read `AGENTS.md` first and follow it.
 For local memory work:
 - {preferred}
 - Memory vault path: `{to_posix_path(root)}`.
-- Search and read before answering questions that may depend on stored memory.
-- When retrieval looks stale, incomplete, or unexpectedly ranked, use `memory_search` with `explain: true` or `mem search --explain --json`. Start with the configured result limit and read the highest-ranked pages before widening the search.
-- Use `knowledge_only: true` or `mem search --knowledge-only` to filter top-level results to supported knowledge page types. Omit it for direct evidence research.
+- Search before answering questions that may depend on stored memory. Use returned exact source passages or structured relationship evidence for focused answers.
+- Read a page when the task needs wider context or complete-page verification.
+- When retrieval looks stale, incomplete, or unexpectedly ranked, use `memory_search` with `explain: true` or `mem search "<query>" --vault "{to_posix_path(root)}" --explain --json`. Start with the configured result limit and inspect the highest-ranked passages before widening the search.
+- Use `knowledge_only: true` or `mem search "<query>" --vault "{to_posix_path(root)}" --knowledge-only` to filter top-level results to supported knowledge page types. Omit it for direct evidence research.
 - For CLI diagnosis, `-v` streams metadata-only progress to stderr and `-vv` also includes the operation timeline in the result.
 - For stdio MCP integrations, the agent client owns the server process. Do not launch a detached `mem mcp serve`; after upgrading the CLI or MCP configuration, start a new agent session so it launches the updated server.
 - Supported operations use vault-local locks. Direct file edits bypass them. Retry `vault_busy`; regenerate after `stale_patch_targets`.
@@ -881,8 +883,10 @@ def pi_readme(mode: str, root: Path, server_id: str = "local-memory") -> str:
 Memory vault path: `{to_posix_path(root)}`.
 
 Use:
-- `mem search --vault "{to_posix_path(root)}" --json`
+- `mem search "<query>" --vault "{to_posix_path(root)}" --json`
 - `mem read <path> --vault "{to_posix_path(root)}"`
+- exact source passages or structured relationship evidence from search for focused answers
+- complete-page reads when the task needs wider context
 - `memory_propose_note` or `mem propose-note` for one durable memory page
 - `memory_propose_patch` or `mem propose` only for advanced exact-diff changes
 - typed relationships with statement and vault-local evidence for durable content facts
